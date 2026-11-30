@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone, timedelta
 
-from bot.database import get_db
+from bot.database import get_db, SessionLocal
+from shared.push import notify_new_lead
 from shared.schemas import ChatWebRequest, ChatResponse
 from bot import crud
 from bot.bot_logic import BotLogic
@@ -76,8 +77,11 @@ async def chat_web(request_data: ChatWebRequest, db: Session = Depends(get_db)):
                 confidence_score=confidence
             )
             if contact and (contact.email or contact.phone):
+                era_nuevo = conversation.estado == "ABIERTA"
                 crud.update_conversation_state(db, conversation.id, estado="CONTACTADA")
                 conversation.estado = "CONTACTADA"
+                if era_nuevo:
+                    notify_new_lead(db, SessionLocal, conversation, contact)
 
     crud.add_message(db, conversation.id, role="assistant", content=respuesta_ia)
 
@@ -205,8 +209,11 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
                         confidence_score=confidence
                     )
                     if contact and (contact.email or contact.phone):
+                        era_nuevo = conversation.estado == "ABIERTA"
                         crud.update_conversation_state(db, conversation.id, estado="CONTACTADA")
                         conversation.estado = "CONTACTADA"
+                        if era_nuevo:
+                            notify_new_lead(db, SessionLocal, conversation, contact)
 
             crud.add_message(db, conversation.id, role="assistant", content=respuesta_ia)
             crud.mark_messages_processed(db, [msg.id for msg in fragmentos])

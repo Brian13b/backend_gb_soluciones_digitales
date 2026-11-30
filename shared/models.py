@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, DateTime, Boolean, Text, ForeignKey, func, Float, Enum
+from sqlalchemy import Column, String, DateTime, Boolean, Text, ForeignKey, func, Float, Enum, Numeric, Integer, Date, Time
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import declarative_base, relationship
 from datetime import datetime, timezone
@@ -172,3 +172,87 @@ class Project(Base):
 
     def __repr__(self):
         return f"<Project(title='{self.title}', slug='{self.slug}', status='{self.status}')>"
+
+class PushSubscription(Base):
+    """Suscripción Web Push de un dispositivo (PWA) del admin."""
+    __tablename__ = "push_subscriptions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    endpoint = Column(Text, nullable=False, unique=True)
+    p256dh = Column(String(255), nullable=False)
+    auth = Column(String(255), nullable=False)
+    user_agent = Column(String(500), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    def __repr__(self):
+        return f"<PushSubscription(user_id='{self.user_id}')>"
+
+
+class Quote(Base):
+    """Presupuesto emitido a un cliente."""
+    __tablename__ = "quotes"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    number = Column(String(30), unique=True, nullable=False, index=True)  # PRES-2026-001
+    title = Column(String(255), nullable=False)
+    client_id = Column(UUID(as_uuid=True), ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    status = Column(String(30), default="borrador", index=True)  # borrador|enviado|aprobado|rechazado|vencido
+    currency = Column(String(3), default="ARS")
+    issue_date = Column(Date, default=lambda: datetime.now(timezone.utc).date())
+    valid_until = Column(Date, nullable=True)
+    discount_percent = Column(Numeric(5, 2), default=0)
+    tax_percent = Column(Numeric(5, 2), default=0)  # IVA (0 o 21)
+    payment_terms = Column(Text, nullable=True)     # ej: 50% anticipo, 50% contra entrega
+    delivery_time = Column(String(255), nullable=True)  # ej: 30 días hábiles
+    notes = Column(Text, nullable=True)             # observaciones visibles en el PDF
+    internal_notes = Column(Text, nullable=True)    # solo admin, no va al PDF
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    client = relationship("Client")
+    project = relationship("Project")
+    items = relationship(
+        "QuoteItem", back_populates="quote", cascade="all, delete-orphan", order_by="QuoteItem.position"
+    )
+
+    def __repr__(self):
+        return f"<Quote(number='{self.number}', status='{self.status}')>"
+
+
+class QuoteItem(Base):
+    __tablename__ = "quote_items"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    quote_id = Column(UUID(as_uuid=True), ForeignKey("quotes.id", ondelete="CASCADE"), nullable=False, index=True)
+    position = Column(Integer, default=0)
+    description = Column(String(500), nullable=False)
+    detail = Column(Text, nullable=True)
+    quantity = Column(Numeric(10, 2), default=1)
+    unit_price = Column(Numeric(14, 2), default=0)
+
+    quote = relationship("Quote", back_populates="items")
+
+
+class Task(Base):
+    """Tarea del tablero / calendario, ligada opcionalmente a un proyecto y/o cliente."""
+    __tablename__ = "tasks"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    title = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
+    status = Column(String(20), default="todo", index=True)      # todo|doing|done
+    priority = Column(String(20), default="media")               # alta|media|baja
+    due_date = Column(Date, nullable=True, index=True)
+    start_time = Column(Time, nullable=True)                     # hora de inicio (vista semanal)
+    duration_minutes = Column(Integer, nullable=True)            # duración; por defecto 60 si hay hora
+    position = Column(Float, default=0)                          # orden dentro de la columna
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    client_id = Column(UUID(as_uuid=True), ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    def __repr__(self):
+        return f"<Task(title='{self.title}', status='{self.status}')>"

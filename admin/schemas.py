@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from uuid import UUID
-from datetime import datetime
+from datetime import datetime, time
 
 from shared.schemas import (
 
@@ -195,3 +195,148 @@ __all__ = [
     "ProjectResponse",
     "ProjectListResponse",
 ]
+
+
+# ---------------------------------------------------------------- Presupuestos
+from datetime import date
+from decimal import Decimal
+
+QUOTE_STATUSES = ("borrador", "enviado", "aprobado", "rechazado", "vencido")
+QUOTE_CURRENCIES = ("ARS", "USD")
+
+
+class QuoteItemIn(BaseModel):
+    description: str = Field(..., min_length=1, max_length=500)
+    detail: Optional[str] = None
+    quantity: Decimal = Field(default=Decimal("1"), gt=0, max_digits=10, decimal_places=2)
+    unit_price: Decimal = Field(default=Decimal("0"), ge=0, max_digits=14, decimal_places=2)
+
+
+class QuoteItemOut(QuoteItemIn):
+    id: UUID
+    position: int
+
+    class Config:
+        from_attributes = True
+
+
+class QuoteBase(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    client_id: Optional[UUID] = None
+    project_id: Optional[UUID] = None
+    status: str = "borrador"
+    currency: str = "ARS"
+    issue_date: Optional[date] = None
+    valid_until: Optional[date] = None
+    discount_percent: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+    tax_percent: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+    payment_terms: Optional[str] = None
+    delivery_time: Optional[str] = Field(None, max_length=255)
+    notes: Optional[str] = None
+    internal_notes: Optional[str] = None
+
+
+class QuoteCreate(QuoteBase):
+    items: List[QuoteItemIn] = []
+
+
+class QuoteUpdate(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    client_id: Optional[UUID] = None
+    project_id: Optional[UUID] = None
+    status: Optional[str] = None
+    currency: Optional[str] = None
+    issue_date: Optional[date] = None
+    valid_until: Optional[date] = None
+    discount_percent: Optional[Decimal] = Field(None, ge=0, le=100)
+    tax_percent: Optional[Decimal] = Field(None, ge=0, le=100)
+    payment_terms: Optional[str] = None
+    delivery_time: Optional[str] = Field(None, max_length=255)
+    notes: Optional[str] = None
+    internal_notes: Optional[str] = None
+    items: Optional[List[QuoteItemIn]] = None  # si viene, reemplaza todos los ítems
+
+
+class QuoteTotals(BaseModel):
+    subtotal: Decimal
+    discount: Decimal
+    tax: Decimal
+    total: Decimal
+
+
+class QuoteResponse(QuoteBase):
+    id: UUID
+    number: str
+    client_name: Optional[str] = None
+    project_title: Optional[str] = None
+    items: List[QuoteItemOut] = []
+    totals: QuoteTotals
+    created_at: datetime
+    updated_at: datetime
+
+
+class QuoteListResponse(BaseModel):
+    id: UUID
+    number: str
+    title: str
+    status: str
+    currency: str
+    client_id: Optional[UUID] = None
+    project_id: Optional[UUID] = None
+    client_name: Optional[str] = None
+    issue_date: Optional[date] = None
+    valid_until: Optional[date] = None
+    total: Decimal
+    created_at: datetime
+
+
+# ── Tareas ────────────────────────────────────────────────────────────────
+
+TASK_STATUSES = ("todo", "doing", "done")
+TASK_PRIORITIES = ("alta", "media", "baja")
+
+
+class TaskCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = None
+    status: str = Field(default="todo", pattern="^(todo|doing|done)$")
+    priority: str = Field(default="media", pattern="^(alta|media|baja)$")
+    due_date: Optional[date] = None
+    start_time: Optional[time] = None
+    duration_minutes: Optional[int] = Field(None, ge=5, le=1440)
+    position: Optional[float] = None
+    project_id: Optional[UUID] = None
+    client_id: Optional[UUID] = None
+
+
+class TaskUpdate(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    description: Optional[str] = None
+    status: Optional[str] = Field(None, pattern="^(todo|doing|done)$")
+    priority: Optional[str] = Field(None, pattern="^(alta|media|baja)$")
+    due_date: Optional[date] = None
+    start_time: Optional[time] = None
+    duration_minutes: Optional[int] = Field(None, ge=5, le=1440)
+    position: Optional[float] = None
+    project_id: Optional[UUID] = None
+    client_id: Optional[UUID] = None
+
+
+class TaskResponse(BaseModel):
+    id: UUID
+    title: str
+    description: Optional[str] = None
+    status: str
+    priority: str
+    due_date: Optional[date] = None
+    start_time: Optional[time] = None
+    duration_minutes: Optional[int] = None
+    position: float
+    project_id: Optional[UUID] = None
+    client_id: Optional[UUID] = None
+    completed_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
