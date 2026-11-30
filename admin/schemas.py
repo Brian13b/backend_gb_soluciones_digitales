@@ -198,7 +198,7 @@ __all__ = [
 
 
 # ---------------------------------------------------------------- Presupuestos
-from datetime import date
+from datetime import date, date as date_type
 from decimal import Decimal
 
 QUOTE_STATUSES = ("borrador", "enviado", "aprobado", "rechazado", "vencido")
@@ -335,6 +335,39 @@ class TaskResponse(BaseModel):
     project_id: Optional[UUID] = None
     client_id: Optional[UUID] = None
     completed_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class TransactionCreate(BaseModel):
+    type: str = Field(..., pattern="^(ingreso|gasto)$")
+    amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2)
+    currency: str = Field(default="ARS", pattern="^(ARS|USD)$")
+    date: date_type
+    category: Optional[str] = Field(None, max_length=100)
+    description: Optional[str] = None
+
+
+class TransactionUpdate(BaseModel):
+    type: Optional[str] = Field(None, pattern="^(ingreso|gasto)$")
+    amount: Optional[Decimal] = Field(None, gt=0, max_digits=14, decimal_places=2)
+    currency: Optional[str] = Field(None, pattern="^(ARS|USD)$")
+    date: Optional[date_type] = None
+    category: Optional[str] = Field(None, max_length=100)
+    description: Optional[str] = None
+
+
+class TransactionResponse(BaseModel):
+    id: UUID
+    type: str
+    amount: Decimal
+    currency: str
+    date: date_type
+    category: Optional[str] = None
+    description: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
