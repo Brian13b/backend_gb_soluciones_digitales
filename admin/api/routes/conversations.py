@@ -9,10 +9,12 @@ from datetime import datetime
 from uuid import UUID
 from shared.models import ContactType
  
-router = APIRouter()
+ESTADOS_VALIDOS = {"ABIERTA", "CONTACTADA", "FINALIZADA"}
+
+router = APIRouter(dependencies=[Depends(get_current_user)])
  
 @router.get("/conversations", response_model=List[ConversationListSchema])
-def list_conversations(limit: int = 50, estado: str = None, channel: str = None, db: Session = Depends(get_db)):
+def list_conversations(limit: int = Query(50, ge=1, le=500), estado: str = None, channel: str = None, db: Session = Depends(get_db)):
     query = db.query(Conversation).options(
         joinedload(Conversation.contacts)
     )
@@ -56,6 +58,9 @@ def get_conversation(conversation_id: UUID, db: Session = Depends(get_db)):
  
 @router.patch("/conversations/{conversation_id}/estado")
 def update_conversation_estado(conversation_id: UUID, estado: str, db: Session = Depends(get_db)):
+    if estado not in ESTADOS_VALIDOS:
+        raise HTTPException(status_code=422, detail=f"Estado inválido. Valores permitidos: {', '.join(sorted(ESTADOS_VALIDOS))}")
+
     conversation = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     
     if not conversation:

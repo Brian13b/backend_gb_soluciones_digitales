@@ -12,7 +12,7 @@ router = APIRouter()
 def create_contact_attempt(
     conversation_id: UUID,
     attempt: ContactAttemptCreate,
-    developer_id: UUID = Query(..., description="ID del desarrollador"),
+    developer_id: UUID = Query(None, description="Ignorado: se usa el usuario autenticado"),
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user)
 ):
@@ -21,10 +21,8 @@ def create_contact_attempt(
     if not conversation:
         raise HTTPException(status_code=404, detail="Conversación no encontrada")
     
-    user = db.query(User).filter(User.id == developer_id).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
-    
+    developer_id = current_user.id
+
     contact_attempt = ContactAttempt(
         conversation_id=conversation_id,
         developer_id=developer_id,

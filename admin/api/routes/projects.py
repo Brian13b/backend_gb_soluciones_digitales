@@ -16,6 +16,8 @@ def list_projects(
     is_own_project: bool = Query(None),
     is_published: bool = Query(None),
     client_id: UUID = Query(None),
+    limit: int = Query(200, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -30,7 +32,7 @@ def list_projects(
     if client_id:
         query = query.filter(Project.client_id == client_id)
 
-    return query.order_by(Project.display_order, Project.updated_at.desc()).all()
+    return query.order_by(Project.display_order, Project.updated_at.desc()).offset(offset).limit(limit).all()
 
 @router.get("/projects/{project_id}", response_model=ProjectResponse)
 def get_project(
