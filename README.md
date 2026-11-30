@@ -5,8 +5,8 @@ Solución empresarial de **atención automatizada y gestión de leads** para GB 
 ## 🎯 Descripción General
 
 - **Bot Service:** Webhook de WhatsApp stateless que clasifica intenciones de clientes usando State Routing (ESTADO A: Exploración vs ESTADO B: Captura de lead).
-- **Admin Service:** Dashboard protegido con JWT para gestionar conversations, leads y analytics.
-- **Base de Datos Compartida:** PostgreSQL con modelos para Conversation, Message, ContactAttempt, User.
+- **Admin Service:** API protegida con JWT que alimenta el panel de administración (PWA): conversaciones y leads, clientes, proyectos, presupuestos (con PDF), tareas, finanzas (ingresos y gastos) y notificaciones push.
+- **Base de Datos Compartida:** PostgreSQL con modelos para Conversation, Message, Contact, ContactAttempt, User, Client, Project, Quote, Task, Transaction y suscripciones push. Las tablas se crean al arrancar.
 - **Despliegue:** Railway PaaS con CI/CD automático desde GitHub Actions.
 
 ---
@@ -29,6 +29,8 @@ psycopg2-binary>=2.9.9      # Driver PostgreSQL
 pydantic>=2.7.0             # Validación de datos
 openai>=1.52.0              # API de OpenAI (GPT-4o-mini)
 PyJWT>=2.10.0               # Tokens JWT para autenticación
+pywebpush>=2.0.0            # Notificaciones push (PWA)
+reportlab>=4.0.0            # PDF de presupuestos
 ```
 
 ---
@@ -67,6 +69,12 @@ backend_gb_soluciones_digitales/
 │   │       ├── auth.py              
 │   │       ├── conversations.py     
 │   │       ├── contact_attempts.py  
+│   │       ├── clients.py           
+│   │       ├── projects.py          
+│   │       ├── quotes.py            # Presupuestos (+ PDF)
+│   │       ├── tasks.py             # Tablero y calendario
+│   │       ├── transactions.py      # Finanzas: ingresos y gastos
+│   │       ├── push.py              # Notificaciones push
 │   │       └── stats.py             
 │   ├── core/
 │   │   ├── __init__.py
@@ -75,12 +83,19 @@ backend_gb_soluciones_digitales/
 │   ├── database.py                  # SQLAlchemy
 │   ├── models.py                    
 │   ├── schemas.py                   
+│   ├── scripts/
+│   │   ├── create_admin.py          # Crear usuario admin
+│   │   └── generate_vapid.py        # Generar claves VAPID para push
 │   └── utils/
 │       ├── __init__.py
-│       └── helpers.py
-├── shared/                          # Schemas unificados
+│       ├── helpers.py
+│       ├── quotes.py                # Numeración y totales de presupuestos
+│       └── quote_pdf.py             # Generación del PDF
+├── shared/                          # Código común a bot y admin
 │   ├── __init__.py
-│   └── schemas.py                   # Todos los schemas
+│   ├── models.py                    # Modelos ORM (SQLAlchemy)
+│   ├── schemas.py                   # Schemas unificados
+│   └── push.py                      # Envío de notificaciones push
 ├── .env                             
 ├── .env.example                     
 ├── .gitignore
@@ -158,6 +173,24 @@ cp .env.example .env
 # Editar .env con credenciales reales
 ```
 
+### Variables de entorno
+
+| Variable | Servicio | Descripción |
+|----------|----------|-------------|
+| `DATABASE_URL` | ambos | Conexión a PostgreSQL |
+| `SECRET_KEY` | admin | Clave para firmar los JWT (obligatoria, el admin no arranca sin ella) |
+| `API_ENV`, `LOG_LEVEL` | admin | Entorno y nivel de logs |
+| `EXTRA_CORS_ORIGINS` | admin | Orígenes CORS adicionales, separados por coma |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | admin | Claves para notificaciones push. Se generan con `python -m admin.scripts.generate_vapid` |
+| `WHATSAPP_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | bot | Credenciales de WhatsApp Cloud API |
+| `OPENAI_API_KEY`, `BOT_NAME` | bot | OpenAI y nombre del bot |
+
+### Crear el usuario admin
+
+```bash
+python -m admin.scripts.create_admin
+```
+
 ### Ejecutar Servicios Localmente
 
 #### **Bot Service**
@@ -214,14 +247,41 @@ curl -X POST http://localhost:8000/api/chat-web \
 
 ### Admin
 
-| Método | Endpoint | Auth | Descripción |
-|--------|----------|------|-------------|
-| `POST` | `/api/auth/login` | ❌ | Obtener JWT token |
-| `GET` | `/api/conversations` | ✅ JWT | Listar conversaciones |
-| `GET` | `/api/conversations/{id}` | ✅ JWT | Detalle de conversación |
-| `GET` | `/api/contact-attempts` | ✅ JWT | Historial de intentos |
-| `GET` | `/api/stats` | ✅ JWT | Analytics (cuentas, scores) |
-| `GET` | `/health` | ❌ | Health check |
+Todas las rutas de `/api` exigen JWT (`Authorization: Bearer <token>`), salvo el login y `/health`.
+
+| Método | Endpoint | Descripción |
+|--------|----------|-------------|
+| `POST` | `/api/auth/login` | Obtener JWT (sin auth) |
+| `GET` | `/api/auth/me` | Usuario actual |
+| `GET` | `/api/conversations` | Listar conversaciones |
+| `GET` / `DELETE` | `/api/conversations/{id}` | Detalle / eliminar |
+| `PATCH` | `/api/conversations/{id}/estado` | Cambiar estado |
+| `POST` | `/api/conversations/{id}/convert-to-client` | Convertir lead en cliente |
+| `GET` / `POST` | `/api/conversations/{id}/contact-attempt(s)` | Historial / registrar intento de contacto |
+| `GET` | `/api/stats` | Analytics |
+| `GET` / `POST` | `/api/clients` | Listar / crear clientes |
+| `GET` / `PATCH` / `DELETE` | `/api/clients/{id}` | Detalle / editar / eliminar |
+| `GET` / `POST` | `/api/projects` | Listar / crear proyectos |
+| `GET` / `PATCH` / `DELETE` | `/api/projects/{id}` | Detalle / editar / eliminar |
+| `GET` / `POST` | `/api/quotes` | Listar / crear presupuestos |
+| `GET` / `PATCH` / `DELETE` | `/api/quotes/{id}` | Detalle / editar / eliminar |
+| `POST` | `/api/quotes/{id}/duplicate` | Duplicar presupuesto |
+| `GET` | `/api/quotes/{id}/pdf` | Descargar PDF |
+| `GET` / `POST` | `/api/tasks` | Listar (filtros: `status`, `project_id`, `client_id`, `due_from`, `due_to`) / crear tareas |
+| `PATCH` / `DELETE` | `/api/tasks/{id}` | Editar / eliminar |
+| `GET` / `POST` | `/api/transactions` | Listar (filtros: `type`, `currency`, `date_from`, `date_to`) / crear movimientos |
+| `GET` / `PATCH` / `DELETE` | `/api/transactions/{id}` | Detalle / editar / eliminar |
+| `GET` | `/api/push/public-key` | Clave pública VAPID |
+| `POST` | `/api/push/subscribe`, `/unsubscribe`, `/test` | Suscripción y prueba de notificaciones |
+| `GET` | `/health` | Health check (sin auth) |
+
+#### Finanzas (`/api/transactions`)
+
+Cada movimiento tiene: `type` (`ingreso` o `gasto`), `amount` (mayor a 0), `currency` (`ARS` o `USD`), `date` (`YYYY-MM-DD`), `category` y `description` opcionales. Los totales se calculan en el frontend y nunca se mezclan monedas.
+
+```bash
+curl -X POST http://localhost:8001/api/transactions   -H "Authorization: Bearer <token>" -H "Content-Type: application/json"   -d '{"type": "ingreso", "amount": 150000, "currency": "ARS", "date": "2026-11-30", "category": "Proyecto"}'
+```
 
 ---
 
@@ -229,6 +289,7 @@ curl -X POST http://localhost:8000/api/chat-web \
 
 - ✅ Credenciales en `.env` (no en código)
 - ✅ JWT tokens con expiración
+- ✅ Todas las rutas del admin exigen autenticación
 - ✅ CORS configurado para dominios específicos
 - ✅ Password hashing con bcrypt
 - ✅ Variables de entorno cifradas en Railway
