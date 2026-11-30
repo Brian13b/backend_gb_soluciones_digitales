@@ -208,6 +208,14 @@ class Quote(Base):
     delivery_time = Column(String(255), nullable=True)  # ej: 30 días hábiles
     notes = Column(Text, nullable=True)             # observaciones visibles en el PDF
     internal_notes = Column(Text, nullable=True)    # solo admin, no va al PDF
+    # Secciones de texto libre de la propuesta (todas opcionales)
+    summary = Column(Text, nullable=True)           # resumen ejecutivo
+    scope = Column(Text, nullable=True)             # alcance / soluciones clave
+    roles = Column(Text, nullable=True)             # experiencia por roles
+    schedule = Column(Text, nullable=True)          # plan de trabajo / cronograma
+    support_months = Column(Integer, nullable=True)  # meses de soporte incluidos
+    client_pays_hosting = Column(Boolean, nullable=False, default=False, server_default="false")  # hosting y dominio a cargo del cliente
+    selected_package_id = Column(UUID(as_uuid=True), nullable=True)  # paquete elegido: base de los cobros por hitos
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -215,6 +223,12 @@ class Quote(Base):
     project = relationship("Project")
     items = relationship(
         "QuoteItem", back_populates="quote", cascade="all, delete-orphan", order_by="QuoteItem.position"
+    )
+    packages = relationship(
+        "QuotePackage", back_populates="quote", cascade="all, delete-orphan", order_by="QuotePackage.position"
+    )
+    milestones = relationship(
+        "QuoteMilestone", back_populates="quote", cascade="all, delete-orphan", order_by="QuoteMilestone.position"
     )
 
     def __repr__(self):
@@ -231,8 +245,40 @@ class QuoteItem(Base):
     detail = Column(Text, nullable=True)
     quantity = Column(Numeric(10, 2), default=1)
     unit_price = Column(Numeric(14, 2), default=0)
+    is_optional = Column(Boolean, nullable=False, default=False, server_default="false")  # opcional: no suma al total
 
     quote = relationship("Quote", back_populates="items")
+
+
+class QuotePackage(Base):
+    """Paquete alternativo de un presupuesto (ej: base $450.000 vs. con módulos $600.000)."""
+    __tablename__ = "quote_packages"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    quote_id = Column(UUID(as_uuid=True), ForeignKey("quotes.id", ondelete="CASCADE"), nullable=False, index=True)
+    position = Column(Integer, default=0)
+    name = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
+    price = Column(Numeric(14, 2), default=0)
+
+    quote = relationship("Quote", back_populates="packages")
+
+
+class QuoteMilestone(Base):
+    """Hito de pago (ej: 30/40/30). Al cobrarse genera un ingreso en Finanzas."""
+    __tablename__ = "quote_milestones"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    quote_id = Column(UUID(as_uuid=True), ForeignKey("quotes.id", ondelete="CASCADE"), nullable=False, index=True)
+    position = Column(Integer, default=0)
+    name = Column(String(255), nullable=False)
+    percent = Column(Numeric(5, 2), nullable=False)
+    due_date = Column(Date, nullable=True)
+    transaction_id = Column(UUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
+    paid_at = Column(Date, nullable=True)
+
+    quote = relationship("Quote", back_populates="milestones")
+    transaction = relationship("Transaction")
 
 
 class Task(Base):

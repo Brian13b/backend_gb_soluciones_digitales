@@ -210,6 +210,7 @@ class QuoteItemIn(BaseModel):
     detail: Optional[str] = None
     quantity: Decimal = Field(default=Decimal("1"), gt=0, max_digits=10, decimal_places=2)
     unit_price: Decimal = Field(default=Decimal("0"), ge=0, max_digits=14, decimal_places=2)
+    is_optional: bool = False  # opcional: se muestra aparte y no suma al total
 
 
 class QuoteItemOut(QuoteItemIn):
@@ -218,6 +219,36 @@ class QuoteItemOut(QuoteItemIn):
 
     class Config:
         from_attributes = True
+
+
+class QuotePackageIn(BaseModel):
+    id: Optional[UUID] = None
+    name: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = None
+    price: Decimal = Field(default=Decimal("0"), ge=0, max_digits=14, decimal_places=2)
+
+
+class QuotePackageOut(QuotePackageIn):
+    id: UUID
+    position: int
+
+    class Config:
+        from_attributes = True
+
+
+class QuoteMilestoneIn(BaseModel):
+    id: Optional[UUID] = None  # si viene, conserva el cobro ya registrado
+    name: str = Field(..., min_length=1, max_length=255)
+    percent: Decimal = Field(..., gt=0, le=100, max_digits=5, decimal_places=2)
+    due_date: Optional[date] = None
+
+
+class QuoteMilestoneOut(QuoteMilestoneIn):
+    id: UUID
+    position: int
+    amount: Decimal = Decimal("0")
+    paid_at: Optional[date] = None
+    transaction_id: Optional[UUID] = None
 
 
 class QuoteBase(BaseModel):
@@ -234,10 +265,19 @@ class QuoteBase(BaseModel):
     delivery_time: Optional[str] = Field(None, max_length=255)
     notes: Optional[str] = None
     internal_notes: Optional[str] = None
+    summary: Optional[str] = None
+    scope: Optional[str] = None
+    roles: Optional[str] = None
+    schedule: Optional[str] = None
+    support_months: Optional[int] = Field(None, ge=0, le=120)
+    client_pays_hosting: bool = False
+    selected_package_id: Optional[UUID] = None
 
 
 class QuoteCreate(QuoteBase):
     items: List[QuoteItemIn] = []
+    packages: List[QuotePackageIn] = []
+    milestones: List[QuoteMilestoneIn] = []
 
 
 class QuoteUpdate(BaseModel):
@@ -254,7 +294,16 @@ class QuoteUpdate(BaseModel):
     delivery_time: Optional[str] = Field(None, max_length=255)
     notes: Optional[str] = None
     internal_notes: Optional[str] = None
+    summary: Optional[str] = None
+    scope: Optional[str] = None
+    roles: Optional[str] = None
+    schedule: Optional[str] = None
+    support_months: Optional[int] = Field(None, ge=0, le=120)
+    client_pays_hosting: Optional[bool] = None
+    selected_package_id: Optional[UUID] = None
     items: Optional[List[QuoteItemIn]] = None  # si viene, reemplaza todos los ítems
+    packages: Optional[List[QuotePackageIn]] = None
+    milestones: Optional[List[QuoteMilestoneIn]] = None
 
 
 class QuoteTotals(BaseModel):
@@ -262,6 +311,7 @@ class QuoteTotals(BaseModel):
     discount: Decimal
     tax: Decimal
     total: Decimal
+    optional_total: Decimal = Decimal("0")  # suma de ítems opcionales (no incluida en total)
 
 
 class QuoteResponse(QuoteBase):
@@ -270,6 +320,9 @@ class QuoteResponse(QuoteBase):
     client_name: Optional[str] = None
     project_title: Optional[str] = None
     items: List[QuoteItemOut] = []
+    packages: List[QuotePackageOut] = []
+    milestones: List[QuoteMilestoneOut] = []
+    payment_base: Decimal = Decimal("0")  # monto sobre el que se calculan los hitos
     totals: QuoteTotals
     created_at: datetime
     updated_at: datetime
