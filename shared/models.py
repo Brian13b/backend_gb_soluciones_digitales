@@ -256,3 +256,21 @@ class Task(Base):
 
     def __repr__(self):
         return f"<Task(title='{self.title}', status='{self.status}')>"
+
+
+class Transaction(Base):
+    """Movimiento contable de la empresa: ingreso o gasto."""
+    __tablename__ = "transactions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    type = Column(String(10), nullable=False, index=True)        # ingreso|gasto
+    amount = Column(Numeric(14, 2), nullable=False)
+    currency = Column(String(3), nullable=False, default="ARS")  # ARS|USD
+    date = Column(Date, nullable=False, index=True)
+    category = Column(String(100), nullable=True)
+    description = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    def __repr__(self):
+        return f"<Transaction(type='{self.type}', amount='{self.amount}')>"

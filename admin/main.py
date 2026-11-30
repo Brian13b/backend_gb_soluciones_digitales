@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from admin.api.routes import auth, conversations, contact_attempts, stats, clients, projects, push, quotes, tasks
+from admin.api.routes import auth, conversations, contact_attempts, stats, clients, projects, push, quotes, tasks, transactions
 from admin.database import engine
 from shared.models import Base
 from admin.core.config import settings
@@ -30,6 +30,7 @@ app.include_router(projects.router, prefix="/api", tags=["Projects"])
 app.include_router(push.router, prefix="/api", tags=["Push"])
 app.include_router(quotes.router, prefix="/api", tags=["Quotes"])
 app.include_router(tasks.router, prefix="/api", tags=["Tasks"])
+app.include_router(transactions.router, prefix="/api", tags=["Transactions"])
  
 @app.get("/health")
 def health():
