@@ -13,8 +13,6 @@ class Settings(BaseSettings):
     WHATSAPP_APP_SECRET: str = os.getenv("WHATSAPP_APP_SECRET", "")
     PHONE_NUMBER_ID: str = os.getenv("PHONE_NUMBER_ID", "")
 
-    OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
-
     BOT_NAME: str = os.getenv("BOT_NAME", "GiBi")
 
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
@@ -22,6 +20,7 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = True
+        extra = "ignore"  # el .env también trae variables del panel admin y del LLM
 
 
 settings = Settings()

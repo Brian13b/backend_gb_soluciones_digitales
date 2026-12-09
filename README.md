@@ -1,6 +1,6 @@
 # GB Soluciones Digitales - Backend (Bot & Admin Panel)
 
-Solución empresarial de **atención automatizada y gestión de leads** para GB Soluciones Digitales. Sistema de dos servicios independientes (Bot y Admin) compartiendo una base de datos PostgreSQL, desplegado en Railway con integración de WhatsApp Cloud API y OpenAI GPT-4o-mini.
+Solución empresarial de **atención automatizada y gestión de leads** para GB Soluciones Digitales. Sistema de dos servicios independientes (Bot y Admin) compartiendo una base de datos PostgreSQL, desplegado en Railway con integración de WhatsApp Cloud API y un LLM en Groq (`openai/gpt-oss-120b`).
 
 ## 🎯 Descripción General
 
@@ -27,7 +27,7 @@ uvicorn[standard]>=0.28.0   # Servidor ASGI
 sqlalchemy>=2.0.0,<2.1.0    # ORM para base de datos
 psycopg2-binary>=2.9.9      # Driver PostgreSQL
 pydantic>=2.7.0             # Validación de datos
-openai>=1.52.0              # API de OpenAI (GPT-4o-mini)
+openai>=1.58.0              # Cliente para APIs compatibles con OpenAI
 PyJWT>=2.10.0               # Tokens JWT para autenticación
 pywebpush>=2.0.0            # Notificaciones push (PWA)
 reportlab>=4.0.0            # PDF de presupuestos
@@ -48,12 +48,12 @@ backend_gb_soluciones_digitales/
 │   ├── api/
 │   │   ├── __init__.py
 │   │   └── routes.py                # chatweb y webhook de whatsapp
-│   ├── bot_logic.py                 # OpenAI integracion y logica de ruteo
+│   ├── bot_logic.py                 # Integracion con el LLM y logica de ruteo
 │   ├── crud.py                      # Database
 │   ├── database.py                  # SQLAlchemy
 │   ├── models.py                    # ORM 
 │   ├── schemas.py                   
-│   ├── SYSTEM_PROMPT.md             # Prompt para GPT-4o-mini
+│   ├── SYSTEM_PROMPT.md             # Prompt del bot
 │   └── services/
 │       ├── __init__.py
 │       ├── data_servicios.json      # Catalogo de servicios
@@ -128,7 +128,7 @@ backend_gb_soluciones_digitales/
                        │
                        ↓
         ┌──────────────────────────────────┐
-        │  OpenAI API (GPT-4o-mini)        │
+        │  LLM (Groq)                     │
         └──────────────┬───────────────────┘
                        │
                        ↓
@@ -183,7 +183,8 @@ cp .env.example .env
 | `EXTRA_CORS_ORIGINS` | admin | Orígenes CORS adicionales, separados por coma |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | admin | Claves para notificaciones push. Se generan con `python -m admin.scripts.generate_vapid` |
 | `WHATSAPP_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | bot | Credenciales de WhatsApp Cloud API |
-| `OPENAI_API_KEY`, `BOT_NAME` | bot | OpenAI y nombre del bot |
+| `LLM_API_KEY`, `BOT_NAME` | bot | Clave del LLM (Groq) y nombre del bot |
+| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_REASONING_EFFORT` | bot | Opcionales, para cambiar de proveedor o modelo |
 
 ### Crear el usuario admin
 

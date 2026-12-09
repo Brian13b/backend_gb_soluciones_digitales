@@ -87,10 +87,35 @@ def mark_messages_processed(db: Session, message_ids: list):
     )
     db.commit()
 
-def get_conversation_history(db: Session, conversation_id: uuid.UUID, limit: int = 20):
-    messages = db.query(Message).filter(Message.conversation_id == conversation_id)\
-                 .order_by(Message.created_at.desc(), Message.id.desc())\
-                 .limit(limit).all()
+def get_conversation_history(
+    db: Session,
+    conversation_id: uuid.UUID,
+    limit: int = 20,
+    exclude_ids: list = None,
+    max_gap: timedelta = None,
+    next_message_at: datetime = None,
+):
+    """Últimos mensajes de la conversación, del más viejo al más nuevo.
+
+    exclude_ids: mensajes que se envían aparte como turno actual.
+    max_gap: si entre dos mensajes seguidos pasó más que esto, lo anterior es otro
+    tema y no se incluye. next_message_at es la fecha del turno actual.
+    """
+    query = db.query(Message).filter(Message.conversation_id == conversation_id)
+    if exclude_ids:
+        query = query.filter(Message.id.notin_(exclude_ids))
+    messages = query.order_by(Message.created_at.desc(), Message.id.desc()).limit(limit).all()
+
+    if max_gap:
+        recent = []
+        following = next_message_at
+        for msg in messages:
+            if following - msg.created_at > max_gap:
+                break
+            recent.append(msg)
+            following = msg.created_at
+        messages = recent
+
     messages.reverse()
 
     history = [{"role": msg.role, "content": msg.content} for msg in messages]

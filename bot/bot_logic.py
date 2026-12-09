@@ -2,20 +2,29 @@ import os
 import json
 import re
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import AsyncOpenAI
 from bot.services.servicio_manager import ServicioManager
 
 load_dotenv()
 
+# Cualquier proveedor compatible con la API de OpenAI. Por defecto, Groq.
+BASE_URL = "https://api.groq.com/openai/v1"
+MODELO = "openai/gpt-oss-120b"
+
 class BotLogic:
     def __init__(self):
         self.manager = ServicioManager()
-        api_key = os.getenv("OPENAI_API_KEY")
-        if api_key and api_key.startswith("sk-"):
-            self.client = OpenAI(api_key=api_key)
-            print("✅ Conexión con OpenAI establecida.")
+        self.modelo = os.getenv("LLM_MODEL") or MODELO
+        # Vacío = no enviarlo: no todos los modelos aceptan este parámetro.
+        self.razonamiento = os.getenv("LLM_REASONING_EFFORT", "low")
+        api_key = os.getenv("LLM_API_KEY")
+        if api_key:
+            base_url = os.getenv("LLM_BASE_URL") or BASE_URL
+            self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=20.0, max_retries=1)
+            print(f"✅ LLM configurado: {self.modelo} en {base_url}")
         else:
             self.client = None
+            print("❌ Falta LLM_API_KEY: el bot no va a responder consultas.")
 
     def _cargar_system_prompt(self):
         ruta_actual = os.path.dirname(os.path.abspath(__file__))
@@ -45,7 +54,7 @@ class BotLogic:
         clean_text = re.sub(pattern, '', text, flags=re.DOTALL | re.IGNORECASE).strip()
         return clean_text
 
-    def procesar(self, mensaje, history=[], channel="web", datos_confirmados=None, webhook_phone=None):
+    async def procesar(self, mensaje, history=[], channel="web", datos_confirmados=None, webhook_phone=None):
         if not self.client:
             return {
                 "respuesta": "Modo offline activado.",
@@ -71,14 +80,20 @@ class BotLogic:
         mensajes_api.extend(history)
         mensajes_api.append({"role": "user", "content": mensaje})
 
+        parametros = {
+            "model": self.modelo,
+            "messages": mensajes_api,
+            "temperature": 0.3,
+            "max_completion_tokens": 800,  # incluye margen para el razonamiento
+        }
+        if self.razonamiento:
+            parametros["reasoning_effort"] = self.razonamiento
+
         try:
-            response = self.client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=mensajes_api,
-                temperature=0.3,
-                max_tokens=400
-            )
+            response = await self.client.chat.completions.create(**parametros)
             raw_response = response.choices[0].message.content
+            if not raw_response:
+                raise ValueError("el modelo devolvió una respuesta vacía")
             
             extracted_data = self._parse_extraction_json(raw_response)
             
@@ -90,7 +105,7 @@ class BotLogic:
             }
             
         except Exception as e:
-            print(f"Error de conexión con OpenAI: {e}")
+            print(f"Error de conexión con el LLM: {e}")
             return {
                 "respuesta": "Hubo un error al procesar tu consulta.",
                 "extracted_contact": {}
