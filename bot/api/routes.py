@@ -1,6 +1,7 @@
 import httpx
 import asyncio
 import logging
+import re
 from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone, timedelta
@@ -13,7 +14,7 @@ from bot.core import limites
 from bot.bot_logic import BotLogic
 from bot.core.config import settings
 from bot.core.security import verify_webhook_signature
-from shared.models import Contact, Message
+from shared.models import Contact, Conversation, Message
 
 router = APIRouter()
 bot = BotLogic()
@@ -26,7 +27,50 @@ MENSAJE_SOLO_TEXTO = "Por ahora solo puedo leer mensajes de texto. ¿Me escribí
 MENSAJE_MUY_LARGO = f"Tu mensaje es muy largo. ¿Podés resumirlo en menos de {MAX_CARACTERES} caracteres?"
 INACTIVIDAD_NUEVO_TEMA = timedelta(hours=24)
 GRAPH_API_VERSION = "v26.0"
+ANTIGUEDAD_RECUPERABLE = timedelta(minutes=10)
 TIPOS_SIN_SOPORTE = {"audio", "image", "video", "document", "sticker", "location", "contacts"}
+
+async def generar_respuesta(db: Session, conversation, mensaje: str, history: list, channel: str, webhook_phone: str = None) -> str:
+    """Parte común de web y WhatsApp: consulta al modelo, guarda el contacto y la respuesta."""
+    contacto = db.query(Contact).filter(Contact.conversation_id == conversation.id).first()
+    datos_confirmados = {}
+    if contacto:
+        if contacto.name: datos_confirmados['nombre'] = contacto.name
+        if contacto.email: datos_confirmados['email'] = contacto.email
+        if contacto.phone: datos_confirmados['teléfono'] = contacto.phone
+
+    db.commit()  # devuelve la conexión al pool mientras se espera al LLM
+
+    bot_output = await bot.procesar(
+        mensaje,
+        history=history,
+        channel=channel,
+        datos_confirmados=datos_confirmados,
+        webhook_phone=webhook_phone,
+    )
+    respuesta = bot_output.get("respuesta", "Hubo un error al procesar tu consulta.")
+    extraido = bot_output.get("extracted_contact") or {}
+
+    name, email, phone = extraido.get("name"), extraido.get("email"), extraido.get("phone")
+    if name or email or phone:
+        contact = crud.save_contact(
+            db=db,
+            conversation_id=conversation.id,
+            name=name,
+            email=email,
+            phone=phone,
+            confidence_score=extraido.get("extraction_confidence", 0.0)
+        )
+        if contact and (contact.email or contact.phone):
+            era_nuevo = conversation.estado == "ABIERTA"
+            crud.update_conversation_state(db, conversation.id, estado="CONTACTADA")
+            conversation.estado = "CONTACTADA"
+            if era_nuevo:
+                logger.info("Nuevo lead por %s (conversación %s).", channel, conversation.id)
+                notify_new_lead(db, SessionLocal, conversation, contact)
+
+    crud.add_message(db, conversation.id, role="assistant", content=respuesta)
+    return respuesta
 
 @router.post("/chat-web", response_model=ChatResponse)
 async def chat_web(request_data: ChatWebRequest, request: Request, db: Session = Depends(get_db)):
@@ -53,7 +97,7 @@ async def chat_web(request_data: ChatWebRequest, request: Request, db: Session =
     ).count()
 
     if mensajes_recientes >= LIMITE_MENSAJES:
-        print(f"⚠️ SPAM DETECTADO (Web): Sesión {request_data.session_id} bloqueada temporalmente.")
+        logger.warning("Spam en la web: conversación %s bloqueada temporalmente.", conversation.id)
         return ChatResponse(
             respuesta="Estás enviando demasiados mensajes. Por favor, esperá unos minutos antes de volver a escribir.",
             estado_actual=conversation.estado
@@ -63,48 +107,7 @@ async def chat_web(request_data: ChatWebRequest, request: Request, db: Session =
     history = crud.get_conversation_history(db, conversation.id)
     crud.add_message(db, conversation.id, role="user", content=request_data.mensaje)
 
-    contacto_existente = db.query(Contact).filter(Contact.conversation_id == conversation.id).first()
-    datos_confirmados = {}
-    if contacto_existente:
-        if contacto_existente.name: datos_confirmados['nombre'] = contacto_existente.name
-        if contacto_existente.email: datos_confirmados['email'] = contacto_existente.email
-        if contacto_existente.phone: datos_confirmados['teléfono'] = contacto_existente.phone
-
-    db.commit()  # devuelve la conexión al pool mientras se espera al LLM
-
-    bot_output = await bot.procesar(
-        request_data.mensaje, 
-        history=history, 
-        channel="web",
-        datos_confirmados=datos_confirmados
-    )
-    
-    respuesta_ia = bot_output.get("respuesta", "Hubo un error al procesar tu consulta.")
-    extracted_contact = bot_output.get("extracted_contact", {})
-
-    if extracted_contact:
-        name = extracted_contact.get("name")
-        email = extracted_contact.get("email")
-        phone = extracted_contact.get("phone")
-        confidence = extracted_contact.get("extraction_confidence", 0.0)
-
-        if name or email or phone:
-            contact = crud.save_contact(
-                db=db,
-                conversation_id=conversation.id,
-                name=name,
-                email=email,
-                phone=phone,
-                confidence_score=confidence
-            )
-            if contact and (contact.email or contact.phone):
-                era_nuevo = conversation.estado == "ABIERTA"
-                crud.update_conversation_state(db, conversation.id, estado="CONTACTADA")
-                conversation.estado = "CONTACTADA"
-                if era_nuevo:
-                    notify_new_lead(db, SessionLocal, conversation, contact)
-
-    crud.add_message(db, conversation.id, role="assistant", content=respuesta_ia)
+    respuesta_ia = await generar_respuesta(db, conversation, request_data.mensaje, history, channel="web")
 
     return ChatResponse(
         respuesta=respuesta_ia,
@@ -126,7 +129,8 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
     conversation = None
     try:
         if crud.message_exists_by_whatsapp_id(db, whatsapp_message_id):
-            print(f"↩️ Mensaje {whatsapp_message_id} ya fue procesado antes (reintento de Meta). Se descarta.")
+            # El wamid no se registra: lleva el teléfono codificado.
+            logger.info("Reintento de Meta de un mensaje ya procesado. Se descarta.")
             return
 
         conversation = crud.get_or_create_conversation(db, session_id=numero_cliente, channel="whatsapp")
@@ -192,81 +196,79 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
                     return
 
         if not lock_adquirido:
-            print(f"⚠️ No se pudo adquirir el lock de {numero_cliente} tras esperar. Se descarta esta pasada; el próximo mensaje absorberá el buffer pendiente.")
+            logger.warning("No se pudo adquirir el lock de la conversación %s. El próximo mensaje absorberá lo pendiente.", conversation.id)
             return
 
         try:
-            fragmentos = crud.get_pending_user_messages(db, conversation.id)
-            if not fragmentos:
-                return
-
-            # Muchos fragmentos seguidos no pueden armar un pedido gigante: quedan los últimos.
-            mensaje_unificado = " ".join([msg.content for msg in fragmentos])[-2 * MAX_CARACTERES:]
-            print(f"✅ Unificando mensajes para enviar al LLM: '{mensaje_unificado}'")
-
-            history = crud.get_conversation_history(
-                db,
-                conversation.id,
-                exclude_ids=[msg.id for msg in fragmentos],
-                max_gap=INACTIVIDAD_NUEVO_TEMA,
-                next_message_at=fragmentos[0].created_at,
-            )
-
-            contacto_existente = db.query(Contact).filter(Contact.conversation_id == conversation.id).first()
-            datos_confirmados = {}
-            if contacto_existente:
-                if contacto_existente.name: datos_confirmados['nombre'] = contacto_existente.name
-                if contacto_existente.email: datos_confirmados['email'] = contacto_existente.email
-                if contacto_existente.phone: datos_confirmados['teléfono'] = contacto_existente.phone
-
-            db.commit()  # devuelve la conexión al pool mientras se espera al LLM
-
-            bot_output = await bot.procesar(
-                mensaje_unificado,
-                history=history,
-                channel="whatsapp",
-                datos_confirmados=datos_confirmados,
-                webhook_phone=crud.normalize_phone_e164(numero_cliente)
-            )
-
-            respuesta_ia = bot_output.get("respuesta", "Hubo un error al procesar tu consulta.")
-            extracted_contact = bot_output.get("extracted_contact", {})
-
-            if extracted_contact:
-                name = extracted_contact.get("name")
-                email = extracted_contact.get("email")
-                phone = extracted_contact.get("phone")
-                confidence = extracted_contact.get("extraction_confidence", 0.0)
-
-                if name or email or phone:
-                    contact = crud.save_contact(
-                        db=db,
-                        conversation_id=conversation.id,
-                        name=name,
-                        email=email,
-                        phone=phone,
-                        confidence_score=confidence
-                    )
-                    if contact and (contact.email or contact.phone):
-                        era_nuevo = conversation.estado == "ABIERTA"
-                        crud.update_conversation_state(db, conversation.id, estado="CONTACTADA")
-                        conversation.estado = "CONTACTADA"
-                        if era_nuevo:
-                            notify_new_lead(db, SessionLocal, conversation, contact)
-
-            crud.add_message(db, conversation.id, role="assistant", content=respuesta_ia)
-            crud.mark_messages_processed(db, [msg.id for msg in fragmentos])
-
-            await enviar_mensaje_whatsapp(numero_cliente, respuesta_ia)
+            await _responder_pendientes(db, conversation, numero_cliente)
         finally:
             crud.release_processing_lock(db, conversation.id)
 
     except Exception as e:
         conversation_id = conversation.id if conversation else None
         logger.error(
-            f"Error en el procesamiento en segundo plano (numero={numero_cliente}, conversation_id={conversation_id}): {e}",
+            f"Error en el procesamiento en segundo plano (conversation_id={conversation_id}): {e}",
             exc_info=True
         )
+    finally:
+        db.close()
+
+async def _responder_pendientes(db: Session, conversation, numero_cliente: str):
+    """Une los mensajes sin responder y contesta. Hay que llamarla con el lock tomado."""
+    fragmentos = crud.get_pending_user_messages(db, conversation.id)
+    if not fragmentos:
+        return
+
+    # Muchos fragmentos seguidos no pueden armar un pedido gigante: quedan los últimos.
+    mensaje_unificado = " ".join([msg.content for msg in fragmentos])[-2 * MAX_CARACTERES:]
+    ids = [msg.id for msg in fragmentos]
+    ultimo_wamid = fragmentos[-1].whatsapp_message_id
+    logger.info("Conversación %s: %d mensajes unificados para el LLM.", conversation.id, len(fragmentos))
+
+    history = crud.get_conversation_history(
+        db,
+        conversation.id,
+        exclude_ids=ids,
+        max_gap=INACTIVIDAD_NUEVO_TEMA,
+        next_message_at=fragmentos[0].created_at,
+    )
+
+    if ultimo_wamid:
+        await marcar_escribiendo(ultimo_wamid)
+
+    respuesta = await generar_respuesta(
+        db, conversation, mensaje_unificado, history,
+        channel="whatsapp",
+        webhook_phone=crud.normalize_phone_e164(numero_cliente),
+    )
+    crud.mark_messages_processed(db, ids)
+    await enviar_mensaje_whatsapp(numero_cliente, respuesta)
+
+async def recuperar_pendientes(espera: float = 60):
+    """Contesta lo que quedó sin responder si el servidor se reinició a mitad de camino.
+
+    Espera antes de empezar para que la instancia anterior termine lo que estaba haciendo.
+    """
+    await asyncio.sleep(espera)
+    db = SessionLocal()
+    try:
+        limite = datetime.now(timezone.utc) - ANTIGUEDAD_RECUPERABLE
+        conversaciones = db.query(Conversation).join(Message).filter(
+            Conversation.channel == "whatsapp",
+            Message.role == "user",
+            Message.processed == False,
+            Message.created_at >= limite,
+        ).distinct().all()
+
+        for conversation in conversaciones:
+            if not crud.try_acquire_processing_lock(db, conversation.id):
+                continue
+            try:
+                await _responder_pendientes(db, conversation, conversation.session_id)
+            finally:
+                crud.release_processing_lock(db, conversation.id)
+    except Exception:
+        logger.error("No se pudieron recuperar los mensajes pendientes.", exc_info=True)
     finally:
         db.close()
 
@@ -308,7 +310,7 @@ async def handle_message(request: Request, background_tasks: BackgroundTasks):
 
                 for estado in value.get("statuses", []):
                     if estado.get("status") == "failed":
-                        logger.error("Meta no pudo entregar un mensaje: %s", estado.get("errors"))
+                        logger.error("Meta no pudo entregar un mensaje: %s", [_error_de_meta(err) for err in estado.get("errors", [])])
 
                 for mensaje in value.get("messages", []):
                     tipo = mensaje.get("type")
@@ -328,6 +330,28 @@ async def handle_message(request: Request, background_tasks: BackgroundTasks):
 async def _procesar_lote(tareas):
     # Juntas y no una detrás de otra: así los fragmentos de un mismo aviso se unifican.
     await asyncio.gather(*(procesar_whatsapp_background(*tarea) for tarea in tareas))
+
+def _error_de_meta(error) -> str:
+    """Código y motivo de un error de Meta, sin los números de teléfono que a veces repite."""
+    motivo = error.get("message") or error.get("title") or ""
+    return f"{error.get('code')} {re.sub(r'[0-9]{6,}', '***', motivo)}"
+
+async def marcar_escribiendo(whatsapp_message_id: str):
+    """Marca el mensaje como leído y muestra "escribiendo…". Es cosmético: si falla, se sigue."""
+    try:
+        async with httpx.AsyncClient() as client:
+            await client.post(
+                f"https://graph.facebook.com/{GRAPH_API_VERSION}/{settings.PHONE_NUMBER_ID}/messages",
+                headers={"Authorization": f"Bearer {settings.WHATSAPP_TOKEN}"},
+                json={
+                    "messaging_product": "whatsapp",
+                    "status": "read",
+                    "message_id": whatsapp_message_id,
+                    "typing_indicator": {"type": "text"},
+                },
+            )
+    except httpx.HTTPError as e:
+        logger.debug("No se pudo mostrar el indicador de escritura: %s", type(e).__name__)
 
 async def enviar_mensaje_whatsapp(numero, texto) -> bool:
     """Envía por la API de Meta. Reintenta una vez los fallos transitorios y registra el resto."""
@@ -355,7 +379,11 @@ async def enviar_mensaje_whatsapp(numero, texto) -> bool:
         else:
             if response.is_success:
                 return True
-            error = f"{response.status_code} {response.text}"
+            try:
+                detalle = _error_de_meta(response.json().get("error", {}))
+            except ValueError:
+                detalle = "sin detalle"
+            error = f"{response.status_code} {detalle}"
             if response.status_code != 429 and response.status_code < 500:
                 break
         if intento == 1:

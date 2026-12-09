@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from bot.api import routes
+from bot.bot_logic import PRESENTACION
 from bot.core.config import settings
 from bot.main import app
 
@@ -71,7 +72,7 @@ def test_el_primer_mensaje_lo_contesta_el_modelo(llm, enviados):
     avisar(texto("Cuánto sale una web?", "w1"))
 
     assert llm == [[("user", "Cuánto sale una web?")]]
-    assert enviados == [(NUMERO, "respuesta 1")]
+    assert enviados == [(NUMERO, f"{PRESENTACION} respuesta 1")]
 
 
 @pytest.mark.parametrize("tipo", ["audio", "image", "document"])

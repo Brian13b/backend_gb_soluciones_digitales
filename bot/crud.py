@@ -169,9 +169,22 @@ def save_contact(
     extraction_method: ExtractionMethod = ExtractionMethod.REGEX,
     confidence_score: float = 0.0
 ) -> Contact:
+    # Los datos salen del modelo: pueden venir con otro tipo, demasiado largos o con saltos de línea.
+    if not isinstance(email, str) or len(email) > 255:
+        email = None
+    if not isinstance(phone, (str, int)) or len(str(phone)) > 30:
+        phone = None
+    try:
+        confidence_score = float(confidence_score)
+    except (TypeError, ValueError):
+        confidence_score = 0.0
+    if not 0.0 <= confidence_score <= 1.0:
+        confidence_score = 0.0
+
     validated_email = email.strip() if email and _validate_email(email) else None
     validated_phone = normalize_phone_e164(phone) if phone and _validate_phone(phone) else None
-    validated_name = name.strip() if name and isinstance(name, str) else None
+    # El nombre vuelve al system prompt como dato confirmado: una sola línea y acotado.
+    validated_name = " ".join(name.split())[:80] if isinstance(name, str) else None
 
     if not (validated_name or validated_email or validated_phone):
         return None
