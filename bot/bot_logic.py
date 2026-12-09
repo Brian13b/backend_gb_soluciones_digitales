@@ -53,7 +53,8 @@ class BotLogic:
         if match:
             json_str = match.group(1).strip()
             try:
-                return json.loads(json_str)
+                datos = json.loads(json_str)
+                return datos if isinstance(datos, dict) else {}
             except json.JSONDecodeError as e:
                 print(f"⚠️ Error parseando el JSON de extracción: {e}")
                 return {}
@@ -61,8 +62,19 @@ class BotLogic:
     
     def _strip_extraction_markers(self, text: str) -> str:
         pattern = r'\[CONTACT_EXTRACTION\].*?\[\/CONTACT_EXTRACTION\]'
-        clean_text = re.sub(pattern, '', text, flags=re.DOTALL | re.IGNORECASE).strip()
-        return clean_text
+        texto = re.sub(pattern, '', text, flags=re.DOTALL | re.IGNORECASE)
+
+        # Si la respuesta se cortó, el bloque queda abierto: se descarta hasta el final.
+        marcador = "[CONTACT_EXTRACTION]"
+        inicio = texto.upper().find(marcador)
+        if inicio == -1:
+            # El corte también puede caer a mitad del marcador de apertura.
+            cola = texto.rfind("[")
+            if cola != -1 and marcador.startswith(texto[cola:].rstrip().upper()):
+                inicio = cola
+        if inicio != -1:
+            texto = texto[:inicio]
+        return texto.strip()
 
     async def procesar(self, mensaje, history=[], channel="web", datos_confirmados=None, webhook_phone=None):
         if not self.client:
@@ -108,6 +120,10 @@ class BotLogic:
             extracted_data = self._parse_extraction_json(raw_response)
             
             respuesta_visible = self._strip_extraction_markers(raw_response)
+            if not respuesta_visible:
+                if not extracted_data:
+                    raise ValueError("el modelo devolvió solo un bloque interno incompleto")
+                respuesta_visible = "¡Listo, gracias! Ya tomé tus datos."
             
             return {
                 "respuesta": respuesta_visible,
