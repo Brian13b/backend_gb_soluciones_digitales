@@ -10,6 +10,16 @@ load_dotenv()
 # Cualquier proveedor compatible con la API de OpenAI. Por defecto, Groq.
 BASE_URL = "https://api.groq.com/openai/v1"
 MODELO = "openai/gpt-oss-120b"
+# El proveedor limita por tokens por minuto: el historial largo se recorta desde lo más viejo.
+MAX_CARACTERES_HISTORIAL = 6000
+
+
+def _recortar_historial(history):
+    total, desde = 0, len(history)
+    while desde and total + len(history[desde - 1]["content"]) <= MAX_CARACTERES_HISTORIAL:
+        desde -= 1
+        total += len(history[desde]["content"])
+    return history[desde:]
 
 class BotLogic:
     def __init__(self):
@@ -77,7 +87,7 @@ class BotLogic:
                     system_prompt += f"- {campo.capitalize()}: {valor} (NO vuelvas a pedir esta información bajo ninguna circunstancia)\n"
                     
         mensajes_api = [{"role": "system", "content": system_prompt}]
-        mensajes_api.extend(history)
+        mensajes_api.extend(_recortar_historial(history))
         mensajes_api.append({"role": "user", "content": mensaje})
 
         parametros = {

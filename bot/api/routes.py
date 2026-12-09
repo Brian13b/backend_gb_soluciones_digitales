@@ -9,6 +9,7 @@ from bot.database import get_db, SessionLocal
 from shared.push import notify_new_lead
 from shared.schemas import ChatWebRequest, ChatResponse
 from bot import crud
+from bot.core import limites
 from bot.bot_logic import BotLogic
 from bot.core.config import settings
 from bot.core.security import verify_webhook_signature
@@ -20,10 +21,23 @@ logger = logging.getLogger(__name__)
 
 LIMITE_MENSAJES = 20
 MINUTOS_VENTANA = 3
+MAX_CARACTERES = 1500
+MENSAJE_MUY_LARGO = f"Tu mensaje es muy largo. ¿Podés resumirlo en menos de {MAX_CARACTERES} caracteres?"
 INACTIVIDAD_NUEVO_TEMA = timedelta(hours=24)
 
 @router.post("/chat-web", response_model=ChatResponse)
-async def chat_web(request_data: ChatWebRequest, db: Session = Depends(get_db)):
+async def chat_web(request_data: ChatWebRequest, request: Request, db: Session = Depends(get_db)):
+    # Detrás del proxy de Railway, request.client es el proxy: la IP real viene en X-Real-IP.
+    ip = request.headers.get("x-real-ip") or request.client.host
+    # Los rechazos responden 200 porque el widget muestra un error genérico ante cualquier otro código.
+    if not limites.permitir(ip):
+        return ChatResponse(
+            respuesta="Estás enviando demasiados mensajes. Por favor, esperá un rato antes de volver a escribir.",
+            estado_actual="ABIERTA"
+        )
+    if len(request_data.mensaje) > MAX_CARACTERES:
+        return ChatResponse(respuesta=MENSAJE_MUY_LARGO, estado_actual="ABIERTA")
+
     conversation = crud.get_or_create_conversation(db, request_data.session_id, channel="web")
 
     now = datetime.now(timezone.utc)
@@ -118,6 +132,14 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
                 await enviar_mensaje_whatsapp(numero_cliente, "Estás enviando demasiados mensajes. Por favor, esperá unos minutos.")
             return
 
+        if len(mensaje_usuario) > MAX_CARACTERES:
+            # Se guarda recortado para que cuente en el límite de mensajes y no se reprocese.
+            largo = crud.add_message(db, conversation.id, role="user", content=mensaje_usuario[:MAX_CARACTERES], whatsapp_message_id=whatsapp_message_id)
+            crud.add_message(db, conversation.id, role="assistant", content=MENSAJE_MUY_LARGO)
+            crud.mark_messages_processed(db, [largo.id])
+            await enviar_mensaje_whatsapp(numero_cliente, MENSAJE_MUY_LARGO)
+            return
+
         if db.query(Message).filter(Message.conversation_id == conversation.id).count() == 0:
             bienvenida = "¡Hola! Soy GiBi, el asistente virtual de GB Soluciones Digitales. ¿En qué te puedo ayudar hoy?"
             primer_mensaje = crud.add_message(db, conversation.id, role="user", content=mensaje_usuario, whatsapp_message_id=whatsapp_message_id)
@@ -167,7 +189,8 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
             if not fragmentos:
                 return
 
-            mensaje_unificado = " ".join([msg.content for msg in fragmentos])
+            # Muchos fragmentos seguidos no pueden armar un pedido gigante: quedan los últimos.
+            mensaje_unificado = " ".join([msg.content for msg in fragmentos])[-2 * MAX_CARACTERES:]
             print(f"✅ Unificando mensajes para enviar al LLM: '{mensaje_unificado}'")
 
             history = crud.get_conversation_history(
