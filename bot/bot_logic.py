@@ -24,6 +24,89 @@ def _recortar_historial(history):
         total += len(history[desde]["content"])
     return history[desde:]
 
+CAMPOS_CONTACTO = ("name", "email", "phone", "extraction_confidence")
+
+# Con formato fijo el modelo no puede mezclar el mensaje con los datos de contacto.
+FORMATO_RESPUESTA = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "respuesta_gibi",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                # Va primero: nombrar el idioma antes de escribir hace que lo respete.
+                "idioma": {"type": "string", "description": "Idioma del último mensaje de la persona."},
+                "respuesta": {
+                    "type": "string",
+                    "description": "Mensaje para la persona, escrito en el idioma indicado arriba.",
+                },
+                "name": {"type": ["string", "null"]},
+                "email": {"type": ["string", "null"]},
+                "phone": {"type": ["string", "null"]},
+                "extraction_confidence": {"type": "number"},
+            },
+            "required": ["idioma", "respuesta", *CAMPOS_CONTACTO],
+            "additionalProperties": False,
+        },
+    },
+}
+
+# Restos del formato anterior o de un proveedor sin formato fijo. El modelo a veces
+# escribe mal los marcadores o los omite, así que se reconocen todas las variantes.
+_MARCADOR = r"\[\s*/?\s*CONTACT_EXTRACTION\s*\]"
+_DATOS_SUELTOS = r'\{\s*"(?:name|email|phone|extraction_confidence)"\s*:[^{}]*\}'
+_BLOQUE = rf"{_MARCADOR}(?:\s*\{{[^{{}}]*\}})?(?:\s*{_MARCADOR})?|{_DATOS_SUELTOS}"
+
+
+def _solo_texto(texto: str) -> str:
+    """Primer tramo de texto para la persona. Lo que sigue a un bloque son turnos inventados."""
+    for indice, tramo in enumerate(re.split(_BLOQUE, texto, flags=re.IGNORECASE)):
+        # Datos cortados a la mitad.
+        tramo = re.split(r'\{\s*"(?:name|email|phone|extraction_confidence)"', tramo)[0]
+        cola = tramo.rfind("[")
+        if cola != -1:
+            resto = tramo[cola:].rstrip().upper()
+            if any(m.startswith(resto) for m in ("[CONTACT_EXTRACTION]", "[/CONTACT_EXTRACTION]")):
+                tramo = tramo[:cola]
+        tramo = tramo.strip()
+        if indice and tramo.startswith(("{", "[", '"')):
+            continue
+        if tramo:
+            return tramo
+    return ""
+
+
+def _interpretar(cruda: str):
+    """Devuelve el texto visible y los datos de contacto de lo que contestó el modelo."""
+    try:
+        datos = json.loads(cruda)
+    except json.JSONDecodeError:
+        if re.match(r'\s*\{\s*"(?:idioma|respuesta)"', cruda):
+            raise ValueError("el modelo devolvió una respuesta cortada")
+        datos = None
+
+    if isinstance(datos, dict) and "respuesta" in datos:
+        texto = _solo_texto(str(datos["respuesta"] or ""))
+        if not texto:
+            raise ValueError("el modelo devolvió una respuesta sin texto")
+        return texto, {campo: datos.get(campo) for campo in CAMPOS_CONTACTO}
+
+    extraido = {}
+    for bloque in re.findall(_DATOS_SUELTOS, cruda):
+        try:
+            extraido = json.loads(bloque)
+            break
+        except json.JSONDecodeError:
+            logger.warning("El modelo devolvió datos de contacto mal formados.")
+    texto = _solo_texto(cruda)
+    if not texto:
+        if not extraido:
+            raise ValueError("el modelo devolvió solo un bloque interno incompleto")
+        texto = "¡Listo, gracias! Ya tomé tus datos."
+    return texto, extraido
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -52,35 +135,15 @@ class BotLogic:
             print(f"❌ Error cargando System Prompt: {e}")
             return "Eres el asistente de GB Soluciones Digitales."
         
-    def _parse_extraction_json(self, text: str) -> dict:
-        pattern = r'\[CONTACT_EXTRACTION\](.*?)\[\/CONTACT_EXTRACTION\]'
-        match = re.search(pattern, text, re.DOTALL | re.IGNORECASE)
-        
-        if match:
-            json_str = match.group(1).strip()
-            try:
-                datos = json.loads(json_str)
-                return datos if isinstance(datos, dict) else {}
-            except json.JSONDecodeError as e:
-                print(f"⚠️ Error parseando el JSON de extracción: {e}")
-                return {}
-        return {}
-    
-    def _strip_extraction_markers(self, text: str) -> str:
-        pattern = r'\[CONTACT_EXTRACTION\].*?\[\/CONTACT_EXTRACTION\]'
-        texto = re.sub(pattern, '', text, flags=re.DOTALL | re.IGNORECASE)
-
-        # Si la respuesta se cortó, el bloque queda abierto: se descarta hasta el final.
-        marcador = "[CONTACT_EXTRACTION]"
-        inicio = texto.upper().find(marcador)
-        if inicio == -1:
-            # El corte también puede caer a mitad del marcador de apertura.
-            cola = texto.rfind("[")
-            if cola != -1 and marcador.startswith(texto[cola:].rstrip().upper()):
-                inicio = cola
-        if inicio != -1:
-            texto = texto[:inicio]
-        return texto.strip()
+    async def _consultar(self, parametros):
+        try:
+            return await self.client.chat.completions.create(response_format=FORMATO_RESPUESTA, **parametros)
+        except Exception as e:
+            # El proveedor puede rechazar el formato fijo o no lograr cumplirlo: se pide sin él.
+            if getattr(e, "status_code", None) != 400:
+                raise
+            logger.warning("El proveedor rechazó el formato fijo. Se reintenta sin él.")
+            return await self.client.chat.completions.create(**parametros)
 
     async def procesar(self, mensaje, history=[], channel="web", datos_confirmados=None, webhook_phone=None):
         if not self.client:
@@ -108,6 +171,9 @@ class BotLogic:
                 if valor:
                     system_prompt += f"- {campo.capitalize()}: {valor} (NO vuelvas a pedir esta información bajo ninguna circunstancia)\n"
                     
+        if datos_confirmados and (datos_confirmados.get("email") or datos_confirmados.get("teléfono")):
+            system_prompt += "Ya tenés cómo contactarla: no pidas teléfono ni email. Si hace falta, decile que el desarrollador le escribe por ese medio."
+
         mensajes_api = [{"role": "system", "content": system_prompt}]
         mensajes_api.extend(_recortar_historial(history))
         mensajes_api.append({"role": "user", "content": mensaje})
@@ -123,7 +189,7 @@ class BotLogic:
 
         try:
             inicio = time.monotonic()
-            response = await self.client.chat.completions.create(**parametros)
+            response = await self._consultar(parametros)
             uso = getattr(response, "usage", None)
             logger.info(
                 "LLM: %.1f segundos, %s tokens de entrada y %s de salida.",
@@ -135,13 +201,7 @@ class BotLogic:
             if not raw_response:
                 raise ValueError("el modelo devolvió una respuesta vacía")
             
-            extracted_data = self._parse_extraction_json(raw_response)
-            
-            respuesta_visible = self._strip_extraction_markers(raw_response)
-            if not respuesta_visible:
-                if not extracted_data:
-                    raise ValueError("el modelo devolvió solo un bloque interno incompleto")
-                respuesta_visible = "¡Listo, gracias! Ya tomé tus datos."
+            respuesta_visible, extracted_data = _interpretar(raw_response)
             if presentarse:
                 respuesta_visible = f"{PRESENTACION} {respuesta_visible}"
 

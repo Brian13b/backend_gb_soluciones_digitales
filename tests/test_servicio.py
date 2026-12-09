@@ -117,3 +117,14 @@ def test_al_arrancar_no_se_contestan_mensajes_viejos(llm, whatsapp, db):
     asyncio.run(routes.recuperar_pendientes(espera=0))
 
     assert llm == []
+
+
+def test_los_mensajes_de_una_conversacion_salen_en_orden_cronologico(db):
+    conversacion = crud.get_or_create_conversation(db, NUMERO, channel="whatsapp")
+    primero = crud.add_message(db, conversacion.id, role="user", content="segundo")
+    segundo = crud.add_message(db, conversacion.id, role="assistant", content="primero")
+    segundo.created_at = primero.created_at - timedelta(minutes=1)
+    db.commit()
+    db.expire_all()
+
+    assert [m.content for m in db.get(Conversation, conversacion.id).messages] == ["primero", "segundo"]
