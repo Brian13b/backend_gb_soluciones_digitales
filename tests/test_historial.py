@@ -42,7 +42,7 @@ def test_whatsapp_no_repite_los_fragmentos_que_unifica(whatsapp, llm):
     whatsapp("Hola")
     whatsapp("quiero", "una app", "para mi gimnasio")
 
-    assert len(llm) == 1
+    assert len(llm) == 2  # el "Hola" y los tres fragmentos juntos
     assert del_usuario(llm[-1]) == ["Hola", "quiero una app para mi gimnasio"]
 
 

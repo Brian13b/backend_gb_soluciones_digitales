@@ -4,7 +4,8 @@ from fastapi import HTTPException, status
 from bot.core.config import settings
 
 def verify_webhook_signature(body: bytes, signature: str) -> bool:
-    if not signature:
+    # Sin secreto cualquiera podría firmar, así que no se acepta nada.
+    if not signature or not settings.WHATSAPP_APP_SECRET:
         return False
 
     try:

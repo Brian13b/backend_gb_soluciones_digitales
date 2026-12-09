@@ -66,4 +66,4 @@ def test_whatsapp_no_retiene_una_conexion_mientras_espera_al_llm(whatsapp, llm):
     whatsapp("Hola")
     whatsapp("Quiero una web")
 
-    assert llm.conexiones_en_uso == [0]
+    assert llm.conexiones_en_uso == [0, 0]

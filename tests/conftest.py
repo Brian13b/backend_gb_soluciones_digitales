@@ -39,6 +39,7 @@ def _jsonb_en_sqlite(*args, **kwargs):
 from fastapi.testclient import TestClient
 
 from bot.api import routes
+from bot.core import limites
 from bot.database import SessionLocal, engine
 from bot.main import app
 from shared.models import Base
@@ -78,6 +79,7 @@ def llm(monkeypatch):
 def base_limpia():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
+    limites.reiniciar()
 
 
 @pytest.fixture
@@ -106,7 +108,7 @@ def whatsapp(monkeypatch):
     async def no_enviar(numero, texto):
         pass
 
-    monkeypatch.setattr(routes, "asyncio", SimpleNamespace(sleep=dormir_poco))
+    monkeypatch.setattr(routes, "asyncio", SimpleNamespace(sleep=dormir_poco, gather=asyncio.gather))
     monkeypatch.setattr(routes, "enviar_mensaje_whatsapp", no_enviar)
     contador = []
 
