@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 LIMITE_MENSAJES = 20
 MINUTOS_VENTANA = 3
+INACTIVIDAD_NUEVO_TEMA = timedelta(hours=24)
 
 @router.post("/chat-web", response_model=ChatResponse)
 async def chat_web(request_data: ChatWebRequest, db: Session = Depends(get_db)):
@@ -41,8 +42,9 @@ async def chat_web(request_data: ChatWebRequest, db: Session = Depends(get_db)):
             estado_actual=conversation.estado
         )
 
-    crud.add_message(db, conversation.id, role="user", content=request_data.mensaje)
+    # El historial se lee antes de guardar: BotLogic agrega el mensaje actual por su cuenta.
     history = crud.get_conversation_history(db, conversation.id)
+    crud.add_message(db, conversation.id, role="user", content=request_data.mensaje)
 
     contacto_existente = db.query(Contact).filter(Contact.conversation_id == conversation.id).first()
     datos_confirmados = {}
@@ -51,7 +53,9 @@ async def chat_web(request_data: ChatWebRequest, db: Session = Depends(get_db)):
         if contacto_existente.email: datos_confirmados['email'] = contacto_existente.email
         if contacto_existente.phone: datos_confirmados['teléfono'] = contacto_existente.phone
 
-    bot_output = bot.procesar(
+    db.commit()  # devuelve la conexión al pool mientras se espera al LLM
+
+    bot_output = await bot.procesar(
         request_data.mensaje, 
         history=history, 
         channel="web",
@@ -102,12 +106,6 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
         conversation = crud.get_or_create_conversation(db, session_id=numero_cliente, channel="whatsapp")
 
         now = datetime.now(timezone.utc)
-        db_updated_at = conversation.updated_at
-        if db_updated_at.tzinfo is None:
-            db_updated_at = db_updated_at.replace(tzinfo=timezone.utc)
-        
-        tiempo_inactivo = (now - db_updated_at).total_seconds()
-
         tiempo_limite_spam = now - timedelta(minutes=MINUTOS_VENTANA)
         mensajes_recientes = db.query(Message).filter(
             Message.conversation_id == conversation.id,
@@ -130,6 +128,9 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
 
         mensaje_db = crud.add_message(db, conversation.id, role="user", content=mensaje_usuario, whatsapp_message_id=whatsapp_message_id)
 
+        mensaje_id = mensaje_db.id
+        db.commit()  # no retener una conexión durante la pausa
+
         await asyncio.sleep(5)
 
         ultimo_mensaje = db.query(Message).filter(
@@ -137,7 +138,7 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
             Message.role == "user"
         ).order_by(Message.created_at.desc(), Message.id.desc()).first()
 
-        if mensaje_db.id != ultimo_mensaje.id:
+        if mensaje_id != ultimo_mensaje.id:
             print("Fragmento detectado en WhatsApp. Delegando al último mensaje...")
             return
 
@@ -152,7 +153,7 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
                     Message.role == "user"
                 ).order_by(Message.created_at.desc(), Message.id.desc()).first()
 
-                if mensaje_db.id != ultimo_mensaje.id:
+                if mensaje_id != ultimo_mensaje.id:
                     print("Llegó un fragmento más nuevo mientras se esperaba el lock. Delegando...")
                     crud.release_processing_lock(db, conversation.id)
                     return
@@ -169,11 +170,13 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
             mensaje_unificado = " ".join([msg.content for msg in fragmentos])
             print(f"✅ Unificando mensajes para enviar al LLM: '{mensaje_unificado}'")
 
-            if tiempo_inactivo > 86400:
-                history = []
-            else:
-                history = crud.get_conversation_history(db, conversation.id)
-                history = [msg for msg in history if msg.get("role") != "user" or msg.get("content") == mensaje_unificado]
+            history = crud.get_conversation_history(
+                db,
+                conversation.id,
+                exclude_ids=[msg.id for msg in fragmentos],
+                max_gap=INACTIVIDAD_NUEVO_TEMA,
+                next_message_at=fragmentos[0].created_at,
+            )
 
             contacto_existente = db.query(Contact).filter(Contact.conversation_id == conversation.id).first()
             datos_confirmados = {}
@@ -182,7 +185,9 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
                 if contacto_existente.email: datos_confirmados['email'] = contacto_existente.email
                 if contacto_existente.phone: datos_confirmados['teléfono'] = contacto_existente.phone
 
-            bot_output = bot.procesar(
+            db.commit()  # devuelve la conexión al pool mientras se espera al LLM
+
+            bot_output = await bot.procesar(
                 mensaje_unificado,
                 history=history,
                 channel="whatsapp",

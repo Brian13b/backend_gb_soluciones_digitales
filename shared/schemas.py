@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional
 from uuid import UUID
 from datetime import datetime
@@ -7,6 +7,15 @@ from shared.models import ContactType, ValidationStatus
 class ChatWebRequest(BaseModel):
     session_id: str = Field(..., description="El ID único del visitante anónimo")
     mensaje: str = Field(..., description="El texto escrito por el usuario")
+
+    @field_validator("session_id")
+    @classmethod
+    def session_id_es_uuid(cls, value: str) -> str:
+        # WhatsApp usa el teléfono como session_id; si la web pudiera elegirlo,
+        # cualquiera ocuparía la sesión de un número y lo dejaría sin respuestas.
+        if str(UUID(value)) != value.lower():
+            raise ValueError("session_id debe ser un UUID")
+        return value
 
 class ChatResponse(BaseModel):
     respuesta: str
