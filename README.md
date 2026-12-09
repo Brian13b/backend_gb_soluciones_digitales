@@ -4,10 +4,10 @@ Solución empresarial de **atención automatizada y gestión de leads** para GB 
 
 ## 🎯 Descripción General
 
-- **Bot Service:** Webhook de WhatsApp stateless que clasifica intenciones de clientes usando State Routing (ESTADO A: Exploración vs ESTADO B: Captura de lead).
+- **Bot Service:** Asistente GiBi para WhatsApp y la web: responde consultas sobre los servicios y capta el contacto del interesado.
 - **Admin Service:** API protegida con JWT que alimenta el panel de administración (PWA): conversaciones y leads, clientes, proyectos, presupuestos (con PDF), tareas, finanzas (ingresos y gastos) y notificaciones push.
 - **Base de Datos Compartida:** PostgreSQL con modelos para Conversation, Message, Contact, ContactAttempt, User, Client, Project, Quote, Task, Transaction y suscripciones push. Las tablas se crean al arrancar.
-- **Despliegue:** Railway PaaS con CI/CD automático desde GitHub Actions.
+- **Despliegue:** Railway redespliega al hacer push a `main`; GitHub Actions corre los tests en cada push.
 
 ---
 
@@ -48,6 +48,10 @@ backend_gb_soluciones_digitales/
 │   ├── api/
 │   │   ├── __init__.py
 │   │   └── routes.py                # chatweb y webhook de whatsapp
+│   ├── core/
+│   │   ├── config.py                # Variables de entorno
+│   │   ├── limites.py               # Límite de mensajes web por IP
+│   │   └── security.py              # Firma del webhook
 │   ├── bot_logic.py                 # Integracion con el LLM y logica de ruteo
 │   ├── crud.py                      # Database
 │   ├── database.py                  # SQLAlchemy
@@ -96,6 +100,7 @@ backend_gb_soluciones_digitales/
 │   ├── models.py                    # Modelos ORM (SQLAlchemy)
 │   ├── schemas.py                   # Schemas unificados
 │   └── push.py                      # Envío de notificaciones push
+├── tests/                           # Tests del bot y evaluación del modelo
 ├── .env                             
 ├── .env.example                     
 ├── .gitignore
@@ -121,7 +126,7 @@ backend_gb_soluciones_digitales/
         ┌──────────────────────────────────┐
         │          BOT SERVICE             │
         ├──────────────────────────────────┤
-        │ POST /webhook       ← WhatsApp   │
+        │ POST /api/webhook   ← WhatsApp   │
         │ POST /api/chat-web  ← Web        │
         │ GET /health         ← Monitoring │
         └──────────────┬───────────────────┘
@@ -218,9 +223,18 @@ curl http://localhost:8001/health
 curl -X POST http://localhost:8000/api/chat-web \
   -H "Content-Type: application/json" \
   -d '{
-    "mensaje": "Hola, necesito una app web",
-    "sender_phone": "1234567890"
+    "session_id": "3f0c9a52-6d1e-4b7a-9c3d-2a8f5e1b7c40",
+    "mensaje": "Hola, necesito una app web"
   }'
+```
+
+### Tests
+
+```bash
+pip install pytest
+python -m pytest tests          # sin red ni claves reales: LLM y Meta simulados
+python tests/probar_modelo.py   # 3 mensajes contra el modelo real (usa la clave del .env)
+python tests/evaluar_modelo.py  # casos difíciles, para revisar a ojo antes de cambiar prompt o modelo
 ```
 
 ---
@@ -230,8 +244,8 @@ curl -X POST http://localhost:8000/api/chat-web \
 ### Deploy Automático
 
 1. Push a `main` en GitHub
-2. GitHub Actions ejecuta validación (linting, tests)
-3. Railway detecta cambios y redeploy automático
+2. GitHub Actions revisa la sintaxis y corre los tests
+3. Railway detecta cambios y redespliega. Para que espere a que pasen los tests, activar "Wait for CI" en el servicio
 4. Health check en `GET /health` valida startup
 ---
 
@@ -243,8 +257,8 @@ curl -X POST http://localhost:8000/api/chat-web \
 |--------|----------|-------------|
 | `GET` | `/health` | Health check (usado por Railway) |
 | `POST` | `/api/chat-web` | Chat desde widget web |
-| `POST` | `/webhook` | Webhook de WhatsApp Cloud API |
-| `GET` | `/webhook` | Verificación de webhook (Meta) |
+| `POST` | `/api/webhook` | Webhook de WhatsApp Cloud API |
+| `GET` | `/api/webhook` | Verificación de webhook (Meta) |
 
 ### Admin
 
@@ -284,6 +298,13 @@ Cada movimiento tiene: `type` (`ingreso` o `gasto`), `amount` (mayor a 0), `curr
 curl -X POST http://localhost:8001/api/transactions   -H "Authorization: Bearer <token>" -H "Content-Type: application/json"   -d '{"type": "ingreso", "amount": 150000, "currency": "ARS", "date": "2026-11-30", "category": "Proyecto"}'
 ```
 
+### Límites del bot
+
+- Mensajes de hasta 1.500 caracteres.
+- Web: 6 mensajes por minuto y 60 por día por IP. Además, 20 cada 3 minutos por conversación en ambos canales.
+- WhatsApp: solo texto; a audios, imágenes y otros formatos responde que no puede leerlos.
+- El plan gratuito de Groq permite 8.000 tokens por minuto, compartidos entre todos los clientes.
+
 ---
 
 ## 🔐 Seguridad
@@ -294,7 +315,9 @@ curl -X POST http://localhost:8001/api/transactions   -H "Authorization: Bearer 
 - ✅ CORS configurado para dominios específicos
 - ✅ Password hashing con bcrypt
 - ✅ Variables de entorno cifradas en Railway
-- ⚠️ **TODO:** Rate limiting en endpoints públicos
+- ✅ Límite de intentos en el login y de mensajes en el chat web; firma obligatoria en el webhook
+- ✅ Logs del bot sin teléfonos ni contenido de mensajes
+- ⚠️ **TODO:** Pasar una conversación a una persona y pausar el bot
 - ⚠️ **TODO:** HTTPS enforcement
 
 ---

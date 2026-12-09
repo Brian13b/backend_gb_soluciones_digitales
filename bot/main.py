@@ -1,16 +1,24 @@
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from bot.core.config import settings
 from bot.database import engine
 from shared.models import Base
-from bot.api.routes import router
+from bot.api.routes import router, recuperar_pendientes
 
 logging.basicConfig(level=settings.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="GB Soluciones Digitales - API")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    tarea = asyncio.create_task(recuperar_pendientes())
+    yield
+    tarea.cancel()
+
+app = FastAPI(title="GB Soluciones Digitales - API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

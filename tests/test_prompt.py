@@ -4,6 +4,9 @@ import re
 from bot.bot_logic import BotLogic
 
 
+from shared.models import Message
+
+
 def prompt_final():
     bot = BotLogic()
     return bot._cargar_system_prompt().replace("{catalogo}", bot.manager.obtener_catalogo_completo())
@@ -28,3 +31,13 @@ def test_el_bloque_de_extraccion_de_ejemplo_lo_entiende_el_codigo():
     assert bloques
     datos = bot._parse_extraction_json(bloques[0])
     assert {"name", "email", "phone", "extraction_confidence"} <= datos.keys()
+
+
+def test_solo_el_primer_mensaje_de_whatsapp_lleva_la_presentacion(whatsapp, llm, db):
+    whatsapp("Hola")
+    whatsapp("Quiero una web")
+
+    respuestas = [m.content for m in db.query(Message).filter(Message.role == "assistant").order_by(Message.created_at)]
+    assert respuestas[0].startswith("¡Hola! Soy GiBi")
+    assert respuestas[0].endswith("respuesta 1")
+    assert respuestas[1] == "respuesta 2"

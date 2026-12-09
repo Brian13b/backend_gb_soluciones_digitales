@@ -110,6 +110,11 @@ def whatsapp(monkeypatch):
 
     monkeypatch.setattr(routes, "asyncio", SimpleNamespace(sleep=dormir_poco, gather=asyncio.gather))
     monkeypatch.setattr(routes, "enviar_mensaje_whatsapp", no_enviar)
+
+    async def no_marcar(whatsapp_message_id):
+        pass
+
+    monkeypatch.setattr(routes, "marcar_escribiendo", no_marcar, raising=False)
     contador = []
 
     def enviar(*textos, numero="5493430000001"):

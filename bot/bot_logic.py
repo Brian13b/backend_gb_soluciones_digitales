@@ -1,5 +1,7 @@
 import os
 import json
+import logging
+import time
 import re
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
@@ -10,6 +12,7 @@ load_dotenv()
 # Cualquier proveedor compatible con la API de OpenAI. Por defecto, Groq.
 BASE_URL = "https://api.groq.com/openai/v1"
 MODELO = "openai/gpt-oss-120b"
+PRESENTACION = "¡Hola! Soy GiBi, el asistente virtual de GB Soluciones Digitales."
 # El proveedor limita por tokens por minuto: el historial largo se recorta desde lo más viejo.
 MAX_CARACTERES_HISTORIAL = 6000
 
@@ -20,6 +23,9 @@ def _recortar_historial(history):
         desde -= 1
         total += len(history[desde]["content"])
     return history[desde:]
+
+logger = logging.getLogger(__name__)
+
 
 class BotLogic:
     def __init__(self):
@@ -88,6 +94,10 @@ class BotLogic:
 
         system_prompt = system_prompt_base.replace("{catalogo}", catalogo)
         system_prompt += f"\n\nCONTEXTO DE CANAL: El usuario se comunica a través de {channel}."
+        # En la web el widget ya saluda. En WhatsApp se antepone acá: el modelo no siempre lo hacía.
+        presentarse = channel == "whatsapp" and not history
+        if presentarse:
+            system_prompt += "\nEl sistema ya antepone tu presentación a esta respuesta: no saludes ni te presentes."
 
         if webhook_phone:
             system_prompt += f"\nEl número de teléfono de origen del usuario es: {webhook_phone} (ya en formato E.164, con '+'). Si el usuario indica 'este mismo', 'el mío' o similar al pedirle su número, DEBES extraer exactamente este número, en este mismo formato, en el JSON."
@@ -112,7 +122,15 @@ class BotLogic:
             parametros["reasoning_effort"] = self.razonamiento
 
         try:
+            inicio = time.monotonic()
             response = await self.client.chat.completions.create(**parametros)
+            uso = getattr(response, "usage", None)
+            logger.info(
+                "LLM: %.1f segundos, %s tokens de entrada y %s de salida.",
+                time.monotonic() - inicio,
+                getattr(uso, "prompt_tokens", "?"),
+                getattr(uso, "completion_tokens", "?"),
+            )
             raw_response = response.choices[0].message.content
             if not raw_response:
                 raise ValueError("el modelo devolvió una respuesta vacía")
@@ -124,7 +142,9 @@ class BotLogic:
                 if not extracted_data:
                     raise ValueError("el modelo devolvió solo un bloque interno incompleto")
                 respuesta_visible = "¡Listo, gracias! Ya tomé tus datos."
-            
+            if presentarse:
+                respuesta_visible = f"{PRESENTACION} {respuesta_visible}"
+
             return {
                 "respuesta": respuesta_visible,
                 "extracted_contact": extracted_data
