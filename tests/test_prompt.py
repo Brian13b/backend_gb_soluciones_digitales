@@ -1,9 +1,5 @@
 """El prompt del sistema: tamaño y lo que el código necesita de él."""
-import re
-
 from bot.bot_logic import BotLogic
-
-
 from shared.models import Message
 
 
@@ -24,13 +20,12 @@ def test_incluye_cada_servicio_una_sola_vez():
         assert texto.count(servicio["nombre"]) == 1
 
 
-def test_el_bloque_de_extraccion_de_ejemplo_lo_entiende_el_codigo():
-    bot = BotLogic()
-    bloques = re.findall(r"\[CONTACT_EXTRACTION\]\s*\{.*?\}\s*\[/CONTACT_EXTRACTION\]", prompt_final(), re.DOTALL)
+def test_pide_los_campos_del_formato_y_ya_no_usa_marcadores():
+    texto = prompt_final()
 
-    assert bloques
-    datos = bot._parse_extraction_json(bloques[0])
-    assert {"name", "email", "phone", "extraction_confidence"} <= datos.keys()
+    assert "CONTACT_EXTRACTION" not in texto
+    for campo in ("idioma", "respuesta", "name", "email", "phone", "extraction_confidence"):
+        assert f"- {campo}:" in texto
 
 
 def test_solo_el_primer_mensaje_de_whatsapp_lleva_la_presentacion(whatsapp, llm, db):

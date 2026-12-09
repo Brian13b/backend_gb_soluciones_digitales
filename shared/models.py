@@ -57,7 +57,7 @@ class Conversation(Base):
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     processing_started_at = Column(DateTime(timezone=True), nullable=True)
 
-    messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan")
+    messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan", order_by="Message.created_at")
     contacts = relationship("Contact", back_populates="conversation", cascade="all, delete-orphan")
     contact_attempts = relationship("ContactAttempt", back_populates="conversation", cascade="all, delete-orphan")
 

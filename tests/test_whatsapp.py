@@ -164,3 +164,9 @@ def test_se_usa_una_version_vigente_de_la_api_de_meta(monkeypatch):
     asyncio.run(_envio_real(NUMERO, "hola"))
 
     assert pedidos[0].url.path.startswith("/v26.0/")
+
+
+def test_un_sticker_no_genera_respuesta(llm, enviados):
+    avisar(otro("sticker", "w1"))
+
+    assert enviados == []

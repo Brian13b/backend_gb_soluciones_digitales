@@ -28,7 +28,7 @@ MENSAJE_MUY_LARGO = f"Tu mensaje es muy largo. ¿Podés resumirlo en menos de {M
 INACTIVIDAD_NUEVO_TEMA = timedelta(hours=24)
 GRAPH_API_VERSION = "v26.0"
 ANTIGUEDAD_RECUPERABLE = timedelta(minutes=10)
-TIPOS_SIN_SOPORTE = {"audio", "image", "video", "document", "sticker", "location", "contacts"}
+TIPOS_SIN_SOPORTE = {"audio", "image", "video", "document", "location", "contacts"}
 
 async def generar_respuesta(db: Session, conversation, mensaje: str, history: list, channel: str, webhook_phone: str = None) -> str:
     """Parte común de web y WhatsApp: consulta al modelo, guarda el contacto y la respuesta."""

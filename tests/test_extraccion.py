@@ -80,3 +80,55 @@ def test_el_nombre_se_guarda_en_una_linea_y_acotado(web, responde, db):
     guardado = db.query(Contact).one().name
     assert "\n" not in guardado
     assert len(guardado) <= 80
+
+
+# Casos vistos en una charla real de WhatsApp.
+DATOS = '{"name": "Ana", "email": null, "phone": "+5493430000000", "extraction_confidence": 0.9}'
+
+
+@pytest.mark.parametrize("cruda", [
+    f"¿Qué nombre tenés?[/CONTACT_EXTRACTION] {DATOS} [/CONTACT_EXTRACTION]",
+    f"¿Qué nombre tenés? {DATOS}",
+    f"[CONTACT_EXTRACTION]{DATOS}[/CONTACT_EXTRACTION]\n¿Qué nombre tenés?",
+])
+def test_un_bloque_mal_armado_no_se_muestra_y_el_contacto_se_guarda(web, responde, db, cruda):
+    responde(cruda)
+
+    assert web("por wsp").json()["respuesta"] == "¿Qué nombre tenés?"
+    assert db.query(Contact).one().phone == "+5493430000000"
+
+
+def test_si_el_modelo_inventa_varios_turnos_solo_se_manda_el_primero(web, responde):
+    bloque = f"[CONTACT_EXTRACTION]{DATOS}[/CONTACT_EXTRACTION]"
+    responde(f"Sí, hacemos webs.{bloque}Entiendo. ¿Cómo te llamás?{bloque}¿Por WhatsApp o email?{bloque}")
+
+    assert web("hacen webs?").json()["respuesta"] == "Sí, hacemos webs."
+
+
+def test_la_respuesta_estructurada_se_lee_como_mensaje_y_contacto(web, responde, db):
+    responde('{"respuesta": "Gracias, Ana.", "name": "Ana", "email": "ana@example.com", "phone": null, "extraction_confidence": 0.9}')
+
+    assert web("soy Ana").json()["respuesta"] == "Gracias, Ana."
+    assert db.query(Contact).one().email == "ana@example.com"
+
+
+def test_un_bloque_dentro_de_la_respuesta_estructurada_tampoco_se_muestra(web, responde):
+    responde('{"respuesta": "Listo.[/CONTACT_EXTRACTION] {}", "name": null, "email": null, "phone": null, "extraction_confidence": 0}')
+
+    assert web("hola").json()["respuesta"] == "Listo."
+
+
+@pytest.mark.parametrize("cruda", [
+    '{"respuesta": "Gracias, An',
+    '{"respuesta": "", "name": null, "email": null, "phone": null, "extraction_confidence": 0}',
+])
+def test_una_respuesta_estructurada_inutilizable_no_muestra_json(web, responde, cruda):
+    responde(cruda)
+
+    assert "error" in web("hola").json()["respuesta"]
+
+
+def test_una_respuesta_estructurada_cortada_antes_del_mensaje_no_muestra_json(web, responde):
+    responde('{"idioma": "español", "respuesta": "Gracias, An')
+
+    assert "error" in web("hola").json()["respuesta"]

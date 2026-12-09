@@ -71,3 +71,31 @@ def test_la_configuracion_ignora_variables_de_otros_servicios_en_el_env(tmp_path
     env.write_text("SECRET_KEY=del-panel-admin\nLLM_API_KEY=x\n", encoding="utf-8")
 
     Settings(_env_file=env)
+
+
+def test_se_pide_respuesta_con_formato_fijo(web, llm):
+    web("hola")
+
+    formato = llm.parametros[-1]["response_format"]["json_schema"]
+    assert formato["strict"] is True
+    assert set(formato["schema"]["required"]) == {"idioma", "respuesta", "name", "email", "phone", "extraction_confidence"}
+
+
+def test_si_el_proveedor_rechaza_el_formato_se_reintenta_sin_el():
+    bot = BotLogic()
+    pedidos = []
+
+    async def create(**kwargs):
+        pedidos.append(kwargs)
+        if "response_format" in kwargs:
+            error = RuntimeError("formato no soportado")
+            error.status_code = 400
+            raise error
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Hola"))])
+
+    bot.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+    salida = asyncio.run(bot.procesar("hola", history=[]))
+
+    assert salida["respuesta"] == "Hola"
+    assert len(pedidos) == 2
