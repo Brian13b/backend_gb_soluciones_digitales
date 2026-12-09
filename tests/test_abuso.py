@@ -68,7 +68,7 @@ def test_mensaje_whatsapp_demasiado_largo_no_llega_al_llm(llm, whatsapp):
     whatsapp("hola")
     whatsapp("a" * (routes.MAX_CARACTERES + 1))
 
-    assert llm == []
+    assert len(llm) == 1  # solo el "hola"
 
 
 def test_muchos_mensajes_largos_no_inflan_el_pedido_al_llm(llm, web):

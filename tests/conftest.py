@@ -108,7 +108,7 @@ def whatsapp(monkeypatch):
     async def no_enviar(numero, texto):
         pass
 
-    monkeypatch.setattr(routes, "asyncio", SimpleNamespace(sleep=dormir_poco))
+    monkeypatch.setattr(routes, "asyncio", SimpleNamespace(sleep=dormir_poco, gather=asyncio.gather))
     monkeypatch.setattr(routes, "enviar_mensaje_whatsapp", no_enviar)
     contador = []
 

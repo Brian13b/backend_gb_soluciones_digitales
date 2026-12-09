@@ -22,8 +22,11 @@ logger = logging.getLogger(__name__)
 LIMITE_MENSAJES = 20
 MINUTOS_VENTANA = 3
 MAX_CARACTERES = 1500
+MENSAJE_SOLO_TEXTO = "Por ahora solo puedo leer mensajes de texto. ¿Me escribís tu consulta?"
 MENSAJE_MUY_LARGO = f"Tu mensaje es muy largo. ¿Podés resumirlo en menos de {MAX_CARACTERES} caracteres?"
 INACTIVIDAD_NUEVO_TEMA = timedelta(hours=24)
+GRAPH_API_VERSION = "v26.0"
+TIPOS_SIN_SOPORTE = {"audio", "image", "video", "document", "sticker", "location", "contacts"}
 
 @router.post("/chat-web", response_model=ChatResponse)
 async def chat_web(request_data: ChatWebRequest, request: Request, db: Session = Depends(get_db)):
@@ -108,7 +111,16 @@ async def chat_web(request_data: ChatWebRequest, request: Request, db: Session =
         estado_actual=conversation.estado
     )
 
-async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str, whatsapp_message_id: str = None):
+def _ultimo_pendiente(db: Session, conversation_id):
+    """Último mensaje del usuario sin responder. Los que ya tienen respuesta fija no cuentan."""
+    return db.query(Message).filter(
+        Message.conversation_id == conversation_id,
+        Message.role == "user",
+        Message.processed == False
+    ).order_by(Message.created_at.desc(), Message.id.desc()).first()
+
+async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str, whatsapp_message_id: str = None, respuesta_fija: str = None):
+    """respuesta_fija: se contesta eso sin consultar al modelo (audios, imágenes, textos enormes)."""
     db_gen = get_db()
     db = next(db_gen)
     conversation = None
@@ -133,19 +145,24 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
             return
 
         if len(mensaje_usuario) > MAX_CARACTERES:
-            # Se guarda recortado para que cuente en el límite de mensajes y no se reprocese.
-            largo = crud.add_message(db, conversation.id, role="user", content=mensaje_usuario[:MAX_CARACTERES], whatsapp_message_id=whatsapp_message_id)
-            crud.add_message(db, conversation.id, role="assistant", content=MENSAJE_MUY_LARGO)
-            crud.mark_messages_processed(db, [largo.id])
-            await enviar_mensaje_whatsapp(numero_cliente, MENSAJE_MUY_LARGO)
-            return
+            mensaje_usuario, respuesta_fija = mensaje_usuario[:MAX_CARACTERES], MENSAJE_MUY_LARGO
 
-        if db.query(Message).filter(Message.conversation_id == conversation.id).count() == 0:
-            bienvenida = "¡Hola! Soy GiBi, el asistente virtual de GB Soluciones Digitales. ¿En qué te puedo ayudar hoy?"
-            primer_mensaje = crud.add_message(db, conversation.id, role="user", content=mensaje_usuario, whatsapp_message_id=whatsapp_message_id)
-            crud.add_message(db, conversation.id, role="assistant", content=bienvenida)
-            crud.mark_messages_processed(db, [primer_mensaje.id])
-            await enviar_mensaje_whatsapp(numero_cliente, bienvenida)
+        if respuesta_fija:
+            ultima = db.query(Message).filter(
+                Message.conversation_id == conversation.id,
+                Message.role == "assistant"
+            ).order_by(Message.created_at.desc(), Message.id.desc()).first()
+            # Varias fotos o audios seguidos reciben un solo aviso.
+            repetido = bool(
+                ultima and ultima.content == respuesta_fija
+                and ultima.created_at.replace(tzinfo=timezone.utc) >= tiempo_limite_spam
+            )
+            # Se guarda para que cuente en el límite de mensajes y no se reprocese.
+            fijo = crud.add_message(db, conversation.id, role="user", content=mensaje_usuario, whatsapp_message_id=whatsapp_message_id)
+            crud.mark_messages_processed(db, [fijo.id])
+            if not repetido:
+                crud.add_message(db, conversation.id, role="assistant", content=respuesta_fija)
+                await enviar_mensaje_whatsapp(numero_cliente, respuesta_fija)
             return
 
         mensaje_db = crud.add_message(db, conversation.id, role="user", content=mensaje_usuario, whatsapp_message_id=whatsapp_message_id)
@@ -155,12 +172,9 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
 
         await asyncio.sleep(5)
 
-        ultimo_mensaje = db.query(Message).filter(
-            Message.conversation_id == conversation.id,
-            Message.role == "user"
-        ).order_by(Message.created_at.desc(), Message.id.desc()).first()
+        ultimo_mensaje = _ultimo_pendiente(db, conversation.id)
 
-        if mensaje_id != ultimo_mensaje.id:
+        if not ultimo_mensaje or mensaje_id != ultimo_mensaje.id:
             print("Fragmento detectado en WhatsApp. Delegando al último mensaje...")
             return
 
@@ -170,12 +184,9 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
             lock_adquirido = await _esperar_lock_liberado(db, conversation.id)
 
             if lock_adquirido:
-                ultimo_mensaje = db.query(Message).filter(
-                    Message.conversation_id == conversation.id,
-                    Message.role == "user"
-                ).order_by(Message.created_at.desc(), Message.id.desc()).first()
+                ultimo_mensaje = _ultimo_pendiente(db, conversation.id)
 
-                if mensaje_id != ultimo_mensaje.id:
+                if not ultimo_mensaje or mensaje_id != ultimo_mensaje.id:
                     print("Llegó un fragmento más nuevo mientras se esperaba el lock. Delegando...")
                     crud.release_processing_lock(db, conversation.id)
                     return
@@ -246,20 +257,7 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
             crud.add_message(db, conversation.id, role="assistant", content=respuesta_ia)
             crud.mark_messages_processed(db, [msg.id for msg in fragmentos])
 
-            try:
-                await enviar_mensaje_whatsapp(numero_cliente, respuesta_ia)
-            except Exception as envio_error:
-                logger.error(
-                    f"Fallo al enviar la respuesta por WhatsApp a {numero_cliente} (conversation_id={conversation.id}): {envio_error}",
-                    exc_info=True
-                )
-                try:
-                    await enviar_mensaje_whatsapp(numero_cliente, "Disculpá, tuvimos un problema técnico. ¿Podés repetir tu consulta?")
-                except Exception:
-                    logger.error(
-                        f"También falló el mensaje de fallback a {numero_cliente} (conversation_id={conversation.id}).",
-                        exc_info=True
-                    )
+            await enviar_mensaje_whatsapp(numero_cliente, respuesta_ia)
         finally:
             crud.release_processing_lock(db, conversation.id)
 
@@ -301,29 +299,39 @@ async def handle_message(request: Request, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=401, detail="❌ Firma de webhook inválida.")
 
     data = await request.json()
-    
-    try:
-        entry = data.get("entry", [])[0]
-        changes = entry.get("changes", [])[0]
-        value = changes.get("value", {})
-        messages = value.get("messages", [])
-        
-        if messages:
-            mensaje_obj = messages[0]
-            if mensaje_obj.get("type") == "text":
-                mensaje_usuario = mensaje_obj.get("text", {}).get("body", "")
-                numero_cliente = mensaje_obj.get("from")
-                whatsapp_message_id = mensaje_obj.get("id")
+    tareas = []
 
-                background_tasks.add_task(procesar_whatsapp_background, numero_cliente, mensaje_usuario, whatsapp_message_id)
-                
+    try:
+        for entry in data.get("entry", []):
+            for change in entry.get("changes", []):
+                value = change.get("value", {})
+
+                for estado in value.get("statuses", []):
+                    if estado.get("status") == "failed":
+                        logger.error("Meta no pudo entregar un mensaje: %s", estado.get("errors"))
+
+                for mensaje in value.get("messages", []):
+                    tipo = mensaje.get("type")
+                    numero, wamid = mensaje.get("from"), mensaje.get("id")
+                    if tipo == "text":
+                        tareas.append((numero, mensaje.get("text", {}).get("body", ""), wamid, None))
+                    elif tipo in TIPOS_SIN_SOPORTE:
+                        tareas.append((numero, f"[{tipo}]", wamid, MENSAJE_SOLO_TEXTO))
     except Exception as e:
         print(f"Error parseando el webhook de Meta: {e}")
-        
+
+    if tareas:
+        background_tasks.add_task(_procesar_lote, tareas)
+
     return {"status": "ok"}
 
-async def enviar_mensaje_whatsapp(numero, texto):
-    url = f"https://graph.facebook.com/v19.0/{settings.PHONE_NUMBER_ID}/messages"
+async def _procesar_lote(tareas):
+    # Juntas y no una detrás de otra: así los fragmentos de un mismo aviso se unifican.
+    await asyncio.gather(*(procesar_whatsapp_background(*tarea) for tarea in tareas))
+
+async def enviar_mensaje_whatsapp(numero, texto) -> bool:
+    """Envía por la API de Meta. Reintenta una vez los fallos transitorios y registra el resto."""
+    url = f"https://graph.facebook.com/{GRAPH_API_VERSION}/{settings.PHONE_NUMBER_ID}/messages"
     headers = {
         "Authorization": f"Bearer {settings.WHATSAPP_TOKEN}",
         "Content-Type": "application/json"
@@ -334,8 +342,24 @@ async def enviar_mensaje_whatsapp(numero, texto):
         "type": "text",
         "text": {"body": texto}
     }
-    
-    async with httpx.AsyncClient() as client:
-        response = await client.post(url, headers=headers, json=payload)
-        if response.status_code != 200:
-            print(f"Fallo al enviar mensaje. Meta respondió: {response.text}")
+
+    for intento in (1, 2):
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(url, headers=headers, json=payload)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            error = repr(e)  # no llegó a salir: se puede repetir
+        except httpx.HTTPError as e:
+            error = repr(e)  # pudo haber llegado: repetir podría duplicar el mensaje
+            break
+        else:
+            if response.is_success:
+                return True
+            error = f"{response.status_code} {response.text}"
+            if response.status_code != 429 and response.status_code < 500:
+                break
+        if intento == 1:
+            await asyncio.sleep(1)
+
+    logger.error("No se pudo enviar el mensaje de WhatsApp: %s", error)
+    return False
