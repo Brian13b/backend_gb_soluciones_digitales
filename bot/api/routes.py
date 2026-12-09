@@ -1,6 +1,7 @@
 import httpx
 import asyncio
 import logging
+import re
 from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone, timedelta
@@ -53,7 +54,7 @@ async def chat_web(request_data: ChatWebRequest, request: Request, db: Session =
     ).count()
 
     if mensajes_recientes >= LIMITE_MENSAJES:
-        print(f"⚠️ SPAM DETECTADO (Web): Sesión {request_data.session_id} bloqueada temporalmente.")
+        logger.warning("Spam en la web: conversación %s bloqueada temporalmente.", conversation.id)
         return ChatResponse(
             respuesta="Estás enviando demasiados mensajes. Por favor, esperá unos minutos antes de volver a escribir.",
             estado_actual=conversation.estado
@@ -126,7 +127,8 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
     conversation = None
     try:
         if crud.message_exists_by_whatsapp_id(db, whatsapp_message_id):
-            print(f"↩️ Mensaje {whatsapp_message_id} ya fue procesado antes (reintento de Meta). Se descarta.")
+            # El wamid no se registra: lleva el teléfono codificado.
+            logger.info("Reintento de Meta de un mensaje ya procesado. Se descarta.")
             return
 
         conversation = crud.get_or_create_conversation(db, session_id=numero_cliente, channel="whatsapp")
@@ -192,7 +194,7 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
                     return
 
         if not lock_adquirido:
-            print(f"⚠️ No se pudo adquirir el lock de {numero_cliente} tras esperar. Se descarta esta pasada; el próximo mensaje absorberá el buffer pendiente.")
+            logger.warning("No se pudo adquirir el lock de la conversación %s. El próximo mensaje absorberá lo pendiente.", conversation.id)
             return
 
         try:
@@ -202,7 +204,7 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
 
             # Muchos fragmentos seguidos no pueden armar un pedido gigante: quedan los últimos.
             mensaje_unificado = " ".join([msg.content for msg in fragmentos])[-2 * MAX_CARACTERES:]
-            print(f"✅ Unificando mensajes para enviar al LLM: '{mensaje_unificado}'")
+            logger.info("Conversación %s: %d mensajes unificados para el LLM.", conversation.id, len(fragmentos))
 
             history = crud.get_conversation_history(
                 db,
@@ -264,7 +266,7 @@ async def procesar_whatsapp_background(numero_cliente: str, mensaje_usuario: str
     except Exception as e:
         conversation_id = conversation.id if conversation else None
         logger.error(
-            f"Error en el procesamiento en segundo plano (numero={numero_cliente}, conversation_id={conversation_id}): {e}",
+            f"Error en el procesamiento en segundo plano (conversation_id={conversation_id}): {e}",
             exc_info=True
         )
     finally:
@@ -308,7 +310,7 @@ async def handle_message(request: Request, background_tasks: BackgroundTasks):
 
                 for estado in value.get("statuses", []):
                     if estado.get("status") == "failed":
-                        logger.error("Meta no pudo entregar un mensaje: %s", estado.get("errors"))
+                        logger.error("Meta no pudo entregar un mensaje: %s", [_error_de_meta(err) for err in estado.get("errors", [])])
 
                 for mensaje in value.get("messages", []):
                     tipo = mensaje.get("type")
@@ -328,6 +330,11 @@ async def handle_message(request: Request, background_tasks: BackgroundTasks):
 async def _procesar_lote(tareas):
     # Juntas y no una detrás de otra: así los fragmentos de un mismo aviso se unifican.
     await asyncio.gather(*(procesar_whatsapp_background(*tarea) for tarea in tareas))
+
+def _error_de_meta(error) -> str:
+    """Código y motivo de un error de Meta, sin los números de teléfono que a veces repite."""
+    motivo = error.get("message") or error.get("title") or ""
+    return f"{error.get('code')} {re.sub(r'[0-9]{6,}', '***', motivo)}"
 
 async def enviar_mensaje_whatsapp(numero, texto) -> bool:
     """Envía por la API de Meta. Reintenta una vez los fallos transitorios y registra el resto."""
@@ -355,7 +362,11 @@ async def enviar_mensaje_whatsapp(numero, texto) -> bool:
         else:
             if response.is_success:
                 return True
-            error = f"{response.status_code} {response.text}"
+            try:
+                detalle = _error_de_meta(response.json().get("error", {}))
+            except ValueError:
+                detalle = "sin detalle"
+            error = f"{response.status_code} {detalle}"
             if response.status_code != 429 and response.status_code < 500:
                 break
         if intento == 1:

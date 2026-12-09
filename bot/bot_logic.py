@@ -131,7 +131,11 @@ class BotLogic:
             }
             
         except Exception as e:
-            print(f"Error de conexión con el LLM: {e}")
+            # El texto del error del proveedor puede incluir parte de la conversación.
+            detalle = f"{type(e).__name__} {getattr(e, 'status_code', '')} {getattr(e, 'code', '') or ''}"
+            if isinstance(e, ValueError):
+                detalle += f" {e}"  # mensajes propios, como la respuesta vacía
+            print(f"Error de conexión con el LLM: {detalle}")
             return {
                 "respuesta": "Hubo un error al procesar tu consulta.",
                 "extracted_contact": {}
